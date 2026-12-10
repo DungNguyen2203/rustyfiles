@@ -487,6 +487,7 @@ impl SidebarTree {
                 continue;
             }
             let tx = self.tx.clone();
+            let opened_dir = path.clone();
             // Opening the directory handle can block (an offline share): not on the UI thread.
             let setup = cx.background_spawn(async move {
                 let dir = path.clone();
@@ -507,12 +508,14 @@ impl SidebarTree {
             });
             cx.spawn(async move |this, cx| {
                 let w = setup.await;
-                let _ = this.update(cx, |t, _| {
+                let _ = this.update(cx, |t, cx| {
                     t.pending_watch.remove(&key);
                     if let Some(w) = w
                         && t.wanted.contains(&key)
                     {
                         t.watchers.insert(key, w);
+                        // Recover changes missed while the directory watch was being opened (issue 1787).
+                        t.reread(std::slice::from_ref(&opened_dir), cx);
                     }
                 });
             })
@@ -1492,6 +1495,34 @@ mod tests {
         // a name that can't be a file name can't be told
         assert!(read_changes(&d, vec!["a*b".into()]).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_rescan_recovers_a_rename_and_subfolder_without_a_watch_event() {
+        let dir = scratch("rescan");
+        let old = dir.join("培训");
+        let new = dir.join("公众号推文");
+        std::fs::create_dir(&old).unwrap();
+        let mut tree = NavTree::new();
+        tree.set_roots(vec![RootSpec { path: dir.clone(), label: "root".into(), kind: RootKind::Fixed }], 0);
+        let req = tree.toggle(tree.rows()[0].id, 0).remove(0);
+        tree.apply_listing(&req, list_folders(&req.path), 1);
+        assert_eq!(tree.info(&tree.rows()[1], 1).label, "培训");
+
+        std::fs::rename(&old, &new).unwrap();
+        let child = new.join("subfolder");
+        std::fs::create_dir(&child).unwrap();
+        let req = tree.rescan(&dir).remove(0);
+        tree.apply_listing(&req, list_folders(&req.path), 2);
+        assert_eq!(tree.rows().len(), 2);
+        assert_eq!(tree.info(&tree.rows()[1], 2).label, "公众号推文");
+        let req = tree.toggle(tree.rows()[1].id, 3).remove(0);
+        tree.apply_listing(&req, list_folders(&req.path), 4);
+        assert_eq!(tree.info(&tree.rows()[2], 4).label, "subfolder");
+
+        std::fs::remove_dir(child).unwrap();
+        std::fs::remove_dir(new).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     /// The whole chain on a real disk: an open node is listed, watched, and follows a folder made, renamed and removed in it.

@@ -2559,15 +2559,22 @@ impl Workspace {
         let key = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase();
         let views: Vec<Entity<FolderView>> =
             self.tabs.iter().flat_map(|t| std::iter::once(t.left.clone()).chain(t.right.clone())).collect();
+        let roots: Vec<_> = paths.iter().map(|p| (p, key(p))).collect();
+        let under = |here: &str, root: &str| {
+            !root.is_empty() && (here == root || (here.starts_with(root) && here.as_bytes().get(root.len()) == Some(&b'\\')))
+        };
         for v in views {
-            let Some(here) = v.read(cx).location().path().map(key) else { continue };
-            let gone = paths.iter().find(|p| {
-                let r = key(p);
-                !r.is_empty() && (here == r || (here.starts_with(&r) && here.as_bytes().get(r.len()) == Some(&b'\\')))
+            v.update(cx, |v, cx| {
+                v.release_column_watches(|dir| {
+                    let here = key(dir);
+                    roots.iter().any(|(_, root)| under(&here, root))
+                });
+                if let Some(here) = v.location().path().map(key)
+                    && let Some(parent) = roots.iter().find(|(_, root)| under(&here, root)).and_then(|(path, _)| path.parent())
+                {
+                    v.navigate(Location::Path(parent.to_path_buf()), cx);
+                }
             });
-            if let Some(parent) = gone.and_then(|p| p.parent()).map(Path::to_path_buf) {
-                v.update(cx, |v, cx| v.navigate(Location::Path(parent), cx));
-            }
         }
         if let Some(tree) = self.side_tree.view() {
             tree.update(cx, |t, cx| t.release_paths(paths, cx));
@@ -3057,6 +3064,17 @@ impl Workspace {
 
     fn with_tab(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut FolderView, &mut Context<FolderView>)) {
         self.active_tab().clone().update(cx, f);
+    }
+
+    fn refresh_active(&mut self, cx: &mut Context<Self>) {
+        self.with_tab(cx, |v, cx| v.refresh(cx));
+        // F5 also rereads the tree along this folder's branch (issue 1787).
+        if let Some(tree) = self.side_tree.view()
+            && let Some(dir) = self.active_tab().read(cx).location().path()
+        {
+            let dirs: Vec<PathBuf> = dir.ancestors().map(Path::to_path_buf).collect();
+            tree.update(cx, |t, cx| t.reread(&dirs, cx));
+        }
     }
 
     fn finish_address_edit(&mut self) {
@@ -8444,7 +8462,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoForward, window, cx| this.nav_history(window, cx, |v, cx| v.forward(cx))))
             .on_action(cx.listener(|this, _: &GoUp, window, cx| this.nav_history(window, cx, |v, cx| v.up(cx))))
             .on_action(cx.listener(|this, _: &GoHome, window, cx| this.navigate(Location::Home, window, cx)))
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.with_tab(cx, |v, cx| v.refresh(cx))))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_active(cx)))
             .on_action(cx.listener(|this, _: &ToggleHidden, _, cx| this.with_tab(cx, |v, cx| v.toggle_hidden(cx))))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &NewWindow, window, cx| {
