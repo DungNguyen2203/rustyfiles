@@ -2589,15 +2589,22 @@ impl Workspace {
         let key = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase();
         let views: Vec<Entity<FolderView>> =
             self.tabs.iter().flat_map(|t| std::iter::once(t.left.clone()).chain(t.right.clone())).collect();
+        let roots: Vec<_> = paths.iter().map(|p| (p, key(p))).collect();
+        let under = |here: &str, root: &str| {
+            !root.is_empty() && (here == root || (here.starts_with(root) && here.as_bytes().get(root.len()) == Some(&b'\\')))
+        };
         for v in views {
-            let Some(here) = v.read(cx).location().path().map(key) else { continue };
-            let gone = paths.iter().find(|p| {
-                let r = key(p);
-                !r.is_empty() && (here == r || (here.starts_with(&r) && here.as_bytes().get(r.len()) == Some(&b'\\')))
+            v.update(cx, |v, cx| {
+                v.release_column_watches(|dir| {
+                    let here = key(dir);
+                    roots.iter().any(|(_, root)| under(&here, root))
+                });
+                if let Some(here) = v.location().path().map(key)
+                    && let Some(parent) = roots.iter().find(|(_, root)| under(&here, root)).and_then(|(path, _)| path.parent())
+                {
+                    v.navigate(Location::Path(parent.to_path_buf()), cx);
+                }
             });
-            if let Some(parent) = gone.and_then(|p| p.parent()).map(Path::to_path_buf) {
-                v.update(cx, |v, cx| v.navigate(Location::Path(parent), cx));
-            }
         }
         if let Some(tree) = self.side_tree.view() {
             tree.update(cx, |t, cx| t.release_paths(paths, cx));

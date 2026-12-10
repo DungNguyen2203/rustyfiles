@@ -941,6 +941,11 @@ fn filter_enter_target(visible: &[u32], selected: &HashSet<u32>, arrow_used: boo
     Some(if opens_on_single_click(first) { FilterEnter::OpenFirst(first) } else { FilterEnter::SelectFirst })
 }
 
+struct ColumnWatch {
+    _watch: Option<rf_win::watch::DirWatch>,
+    _task: gpui_kit::Task<()>,
+}
+
 pub struct FolderView {
     pub history: History,
     /// Set by the workspace while this view is one of two panes.
@@ -1202,7 +1207,10 @@ pub struct FolderView {
     /// What the side columns were listed with (the Open/Save window's type patterns, folders only, the sort): the cache is
     /// emptied when it changes (see `ensure_column`).
     column_spec: Option<(String, bool, SortSpec)>,
-    column_pending: HashSet<PathBuf>,
+    /// A pending listing is stale if a change arrived before it finished.
+    column_pending: HashMap<PathBuf, bool>,
+    /// Watches for the current side columns. A released folder stays at `None` until it leaves the columns.
+    column_watchers: HashMap<PathBuf, Option<ColumnWatch>>,
     /// Folder sizes for the Size column: clicked ("Boyutu hesapla") or all visible ones
     /// (Settings → "Calculate folder sizes").
     folder_sizes: std::collections::HashMap<PathBuf, DirSize>,
@@ -1312,7 +1320,7 @@ impl FolderView {
                 this.filter.show_system = system;
                 this.filter.dot_hidden = dot;
                 // (the side columns were listed with the old rules)
-                this.column_cache.clear();
+                this.invalidate_columns();
                 this.rebuild_visible();
             }
             // folders show (and sort by) size on disk or the sum of their files, as set
@@ -1494,7 +1502,8 @@ impl FolderView {
             git_commits: None,
             column_cache: Default::default(),
             column_spec: None,
-            column_pending: HashSet::new(),
+            column_pending: HashMap::new(),
+            column_watchers: HashMap::new(),
             folder_sizes: Default::default(),
             adaptive_pending: false,
             layout_seeded: false,
@@ -1734,16 +1743,79 @@ impl FolderView {
         self.navigate(to, cx);
     }
 
+    fn invalidate_columns(&mut self) {
+        self.column_cache.clear();
+        self.column_pending.values_mut().for_each(|stale| *stale = true);
+    }
+
+    fn invalidate_column(&mut self, dir: &Path) {
+        self.column_cache.remove(dir);
+        if let Some(stale) = self.column_pending.get_mut(dir) {
+            *stale = true;
+        }
+    }
+
+    /// Drop handles before a folder is moved or removed (issue 1236).
+    pub(crate) fn release_column_watches(&mut self, moving: impl Fn(&Path) -> bool) {
+        let dirs: Vec<PathBuf> = self.column_watchers.keys().filter(|dir| moving(dir)).cloned().collect();
+        for dir in dirs {
+            self.column_watchers.insert(dir.clone(), None);
+            self.invalidate_column(&dir);
+        }
+    }
+
+    fn watch_column(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let watched = dir.clone();
+        let (tx, mut rx) = mpsc::unbounded();
+        let setup = cx.background_spawn(async move {
+            rf_win::watch::watch_dir(&watched, Duration::from_millis(250), move || {
+                let _ = tx.unbounded_send(());
+            })
+            .map_err(|e| watch_failed(&watched, &e))
+            .ok()
+        });
+        let path = dir.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let Some(watch) = setup.await else { return };
+            let installed = this.update(cx, |view, cx| {
+                let Some(Some(column)) = view.column_watchers.get_mut(&path) else { return false };
+                column._watch = Some(watch);
+                // Read again once the watch is live: a change during setup could have been missed (issue 1787).
+                view.invalidate_column(&path);
+                cx.notify();
+                true
+            }).unwrap_or(false);
+            if !installed {
+                return;
+            }
+            while rx.next().await.is_some() {
+                if this.update(cx, |view, cx| {
+                    view.invalidate_column(&path);
+                    cx.notify();
+                }).is_err() {
+                    break;
+                }
+            }
+        });
+        self.column_watchers.insert(dir, Some(ColumnWatch { _watch: None, _task: task }));
+    }
+
     fn ensure_column(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        // Unlike the current folder, the ancestor and preview columns need their own change notifications (issue 1787).
+        if !self.column_watchers.contains_key(&dir) && !rf_win::ftp::is_ftp(&dir) && !crate::nav_touch::may_hold_archive(&dir) {
+            self.invalidate_column(&dir);
+            self.watch_column(dir.clone(), cx);
+        }
         // (listed with other types or another order: everything is listed again)
         let now = (self.filter.patterns.clone(), self.filter.folders_only, self.sort);
         if self.column_spec.as_ref() != Some(&now) {
-            self.column_cache.clear();
+            self.invalidate_columns();
             self.column_spec = Some(now);
         }
-        if self.column_cache.contains_key(&dir) || !self.column_pending.insert(dir.clone()) {
+        if self.column_cache.contains_key(&dir) || self.column_pending.contains_key(&dir) {
             return;
         }
+        self.column_pending.insert(dir.clone(), false);
         if self.column_cache.len() > 48 {
             self.column_cache.clear();
         }
@@ -1774,9 +1846,9 @@ impl FolderView {
         cx.spawn(async move |this, cx| {
             let v = work.await;
             let _ = this.update(cx, |t, cx| {
-                t.column_pending.remove(&dir);
-                // (listed with types or an order that changed meanwhile: dropped, the next frame asks again)
-                if t.column_spec == listed_with {
+                let stale = t.column_pending.remove(&dir).unwrap_or(true);
+                // The next frame will ask again if the folder or its display settings changed during the read.
+                if !stale && t.column_spec == listed_with {
                     t.column_cache.insert(dir, Arc::new(v));
                 }
                 cx.notify();
@@ -1929,6 +2001,7 @@ impl FolderView {
             self.col_root = Some(dirs.first().unwrap_or(c).clone());
         }
         let next_dir = self.cursor_entry().filter(|&ei| self.entries[ei as usize].is_dir()).and_then(|ei| self.path_of(ei));
+        self.column_watchers.retain(|dir, _| dirs.contains(dir) || next_dir.as_ref() == Some(dir));
         for (d, _) in &ancestors {
             self.ensure_column(d.clone(), cx);
         }
@@ -2066,7 +2139,6 @@ impl FolderView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         // (a customised folder's icon may have changed without its time or attributes: ask for those again)
         crate::image_cache::refresh_folder_icons();
-        self.column_cache.clear();
         // F5 measures folder sizes afresh (deep changes don't move a folder's own date)
         if let Some(p) = self.location().path() {
             rf_win::foldersize::shared_cache().invalidate(p);
@@ -2232,6 +2304,8 @@ impl FolderView {
     fn load(&mut self, cx: &mut Context<Self>) {
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
+        self.invalidate_columns();
+        self.column_watchers.retain(|_, watch| watch.is_none());
         // every folder landed on (navigating, Back/Forward, a refresh) is remembered for the palette's folder search
         crate::folder_history::record(self.location());
         self.apply_folder_layout(cx);
@@ -2284,7 +2358,7 @@ impl FolderView {
 
     /// A transfer or a deletion is over. Read again when it changed what is shown here and no notice of that can be relied on: the folder is on a
     /// network drive or in a WSL distribution, or its watcher could not be started. (FTP is left out: what goes there reads the
-    /// server again itself.) The side columns of the columns layout have no watcher at all.
+    /// server again itself.) Invalidate cached side columns too, including any still being read.
     pub(crate) fn reread_touched(&mut self, touched: &rf_core::touched::Touched, cx: &mut Context<Self>) {
         // Results from many folders (search, a tag, a library) have no watcher and are never read again: a file deleted or moved away
         // from them stayed listed until F5, and a second delete said "The system cannot find the file" (issues 1756, 1722). The items
@@ -2304,6 +2378,11 @@ impl FolderView {
                 self.folder_size(d, cx);
             }
             cx.notify();
+        }
+        for (dir, stale) in &mut self.column_pending {
+            if touched.changed(dir).is_some() {
+                *stale = true;
+            }
         }
         let columns = self.column_cache.len();
         self.column_cache.retain(|dir, _| touched.changed(dir).is_none());
@@ -10013,6 +10092,9 @@ pub(crate) fn open_in_background_sorted(path: PathBuf, key: SortKey, ascending: 
 
 impl Render for FolderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.view_mode != ViewMode::Columns {
+            self.column_watchers.clear();
+        }
         // an unfinished download's progress on its icon moves on: drawn again in a moment while one is shown
         if self.parts_shown.replace(false) && !self.part_tick {
             self.part_tick = true;
