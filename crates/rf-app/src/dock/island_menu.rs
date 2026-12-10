@@ -92,7 +92,7 @@ impl Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     TaskManager,
-    /// Minimizes every window (again: brings them back); its shortcut, a double click on the empty glass, is written beside it.
+    /// Minimizes every window (again: brings them back). The right island also has a double-click shortcut.
     ShowDesktop,
     /// One of the island's own symbols, ticked while it is shown.
     Shown(Status),
@@ -769,10 +769,11 @@ fn ticked(row: Row, cx: &App) -> Option<bool> {
 }
 
 /// A row's glyph, its text and the shortcut written at its right end.
-fn label(row: Row) -> (Option<L>, String, Option<&'static str>) {
+fn label(row: Row, kind: Option<host::Kind>) -> (Option<L>, String, Option<&'static str>) {
     match row {
         Row::TaskManager => (Some(L::Activity), t!("Görev Yöneticisi").to_string(), None),
-        Row::ShowDesktop => (Some(L::Monitor), t!("Masaüstünü göster").to_string(), Some(t!("Çift tık"))),
+        // Only the right island's empty glass has the double-click handler (issue 1835).
+        Row::ShowDesktop => (Some(L::Monitor), t!("Masaüstünü göster").to_string(), (kind == Some(host::Kind::Right)).then(|| t!("Çift tık"))),
         Row::Shown(s) => (None, super::status_card::name(s).to_string(), None),
         Row::DesktopStrip => (None, t!("Masaüstünü göster şeridi").to_string(), None),
         Row::TrayCompact => (None, t!("Sıkışık tepsi").to_string(), None),
@@ -866,7 +867,7 @@ impl Render for MenuView {
                     .cursor_pointer()
                     .text_size(px(12.))
                     .when(self.hot == Some(row), move |d| d.bg(hover))
-                    .child(label(row).1)
+                    .child(label(row, self.kind).1)
                     .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover(row, *on, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(row, cx)))
                     .into_any_element(),
@@ -881,7 +882,7 @@ impl Render for MenuView {
                     .child(div().px(px(6.)).py(px(1.)).rounded(px(4.)).border_1().border_color(line).text_size(px(11.)).text_color(secondary).child(t!("Windows + Boşluk")))
                     .into_any_element(),
                 Item::Row(row) => {
-                    let (glyph, mut text_of, hint) = label(row);
+                    let (glyph, mut text_of, hint) = label(row, self.kind);
                     let tick = match row {
                         Row::ImeMode(m) => Some(self.ime.as_ref().and_then(|i| i.target).is_some_and(|(_, now)| now == m)),
                         _ => ticked(row, cx),
@@ -1007,6 +1008,15 @@ mod tests {
         assert!(!rows(&items(Spot::Glass, true, true, &offered, false)).contains(&Row::TrayCompact), "no tray strip: no tray rows");
         // the middle and the left island's empty glass: the dock's switches, none of the right island's own groups
         assert_eq!(rows(&items(Spot::Glass, false, true, &offered, true)), plain);
+    }
+
+    #[test]
+    fn show_desktop_hint_matches_the_available_gesture() {
+        assert!(label(Row::ShowDesktop, Some(host::Kind::Right)).2.is_some());
+        assert!(label(Row::ShowDesktop, None).2.is_none());
+        for kind in [host::Kind::Left, host::Kind::Middle] {
+            assert!(label(Row::ShowDesktop, Some(kind)).2.is_none());
+        }
     }
 
     #[test]
