@@ -3091,6 +3091,17 @@ impl Workspace {
         self.active_tab().clone().update(cx, f);
     }
 
+    fn refresh_active(&mut self, cx: &mut Context<Self>) {
+        self.with_tab(cx, |v, cx| v.refresh(cx));
+        // F5 also rereads the tree along this folder's branch (issue 1787).
+        if let Some(tree) = self.side_tree.view()
+            && let Some(dir) = self.active_tab().read(cx).location().path()
+        {
+            let dirs: Vec<PathBuf> = dir.ancestors().map(Path::to_path_buf).collect();
+            tree.update(cx, |t, cx| t.reread(&dirs, cx));
+        }
+    }
+
     fn finish_address_edit(&mut self) {
         self.editing_address = false;
         self.address_edit_loc = None;
@@ -8662,7 +8673,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoForward, window, cx| this.nav_history(window, cx, |v, cx| v.forward(cx))))
             .on_action(cx.listener(|this, _: &GoUp, window, cx| this.nav_history(window, cx, |v, cx| v.up(cx))))
             .on_action(cx.listener(|this, _: &GoHome, window, cx| this.navigate(Location::Home, window, cx)))
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.with_tab(cx, |v, cx| v.refresh(cx))))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_active(cx)))
             .on_action(cx.listener(|this, _: &ToggleHidden, _, cx| this.with_tab(cx, |v, cx| v.toggle_hidden(cx))))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &NewWindow, window, cx| {
