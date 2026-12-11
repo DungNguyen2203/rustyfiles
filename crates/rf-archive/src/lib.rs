@@ -319,7 +319,31 @@ fn file_name_lower(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
+// A browser can add a copy number before the final extension (issue 1973).
+fn numbered_tar_kind(name: &str) -> Option<Kind> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    let (tar, number) = stem.strip_suffix(')')?.rsplit_once(" (")?;
+    if tar.strip_suffix(".tar")?.is_empty() || number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match ext {
+        "gz" => Some(Kind::TarGz),
+        "zst" => Some(Kind::TarZst),
+        "xz" => Some(Kind::TarXz),
+        "bz2" => Some(Kind::TarBz2),
+        _ => None,
+    }
+}
+
+/// Whether a lowercase filename is a compressed tar archive with a download copy number.
+pub fn is_numbered_tar_name(name: &str) -> bool {
+    numbered_tar_kind(name).is_some()
+}
+
 fn kind_of_name(n: &str) -> Option<Kind> {
+    if let Some(kind) = numbered_tar_kind(n) {
+        return Some(kind);
+    }
     if let Some(k) = SUFFIXES.iter().find(|(s, _)| n.len() > s.len() && n.ends_with(s)).map(|(_, k)| *k) {
         return Some(k);
     }
@@ -1845,6 +1869,16 @@ fn write_tar_gz(items: &[Item], part: &Path, level: u32, ctx: &mut CompressCtx) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn numbered_tar_downloads_keep_the_compressed_tar_format() {
+        assert_eq!(kind_of_name("project.tar (1).gz"), Some(Kind::TarGz));
+        assert_eq!(kind_of_name("project.tar (12).xz"), Some(Kind::TarXz));
+        assert_eq!(kind_of_name("project.tar (2).zst"), Some(Kind::TarZst));
+        assert_eq!(kind_of_name("project.tar (3).bz2"), Some(Kind::TarBz2));
+        assert_eq!(kind_of_name("notes (1).gz"), Some(Kind::Gz));
+        assert_eq!(kind_of_name("project.tar (draft).gz"), Some(Kind::Gz));
+    }
+
     /// A private security report: a link someone put at the `.part` name is never written through, and a name that is taken when the file is
     /// made fails instead of being opened (what closes the window between the removal and the open).
     #[test]

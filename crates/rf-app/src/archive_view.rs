@@ -29,7 +29,7 @@ fn lower_name(p: &Path) -> String {
 }
 
 fn ends_with_archive_suffix(n: &str) -> bool {
-    ARCHIVE_SUFFIXES.iter().any(|s| n.ends_with(s))
+    ARCHIVE_SUFFIXES.iter().any(|s| n.ends_with(s)) || rf_archive::is_numbered_tar_name(n)
 }
 
 /// [`is_browsable`] from the name alone, for the UI thread: it never opens the file. A bare `name.001` (a split set whose format only
@@ -639,6 +639,14 @@ fn names(paths: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbered_tar_downloads_can_be_browsed_by_name() {
+        assert!(is_browsable_by_name(Path::new("Project.TAR (1).GZ")));
+        assert!(is_browsable_by_name(Path::new("project.tar (12).xz.001")));
+        assert!(!is_browsable_by_name(Path::new("notes (1).gz")));
+        assert!(!is_browsable_by_name(Path::new("project.tar (draft).gz")));
+    }
 
     #[test]
     fn the_pane_extracts_small_members_at_once_big_ones_after_a_rest_and_huge_ones_only_when_asked() {
