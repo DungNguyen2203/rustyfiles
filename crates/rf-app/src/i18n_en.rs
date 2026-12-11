@@ -2524,8 +2524,10 @@ pub const EN: &[(&str, &str)] = &[
     ("{n} öğe kopyalanamadı: bunun için Windows kabuğu (Explorer) gerekiyor ve kabuk çalışmıyor. Geri kalan her şey yapıldı.", "{n} items could not be copied: that needs the Windows shell (Explorer) and no shell is running. Everything else was done."),
     ("{n} öğe taşınamadı: bunun için Windows kabuğu (Explorer) gerekiyor ve kabuk çalışmıyor. Geri kalan her şey yapıldı.", "{n} items could not be moved: that needs the Windows shell (Explorer) and no shell is running. Everything else was done."),
     ("Bazı öğeler silinemedi (kilitli, salt okunur ya da izin yok); geri kalanı silindi. Ayrıntıyı gösterecek Windows kabuğu (Explorer) çalışmıyor.", "Some items could not be deleted (locked, read-only or access denied); the rest was deleted. No Windows shell (Explorer) is running to show details."),
-    ("Geri Dönüşüm Kutusu ve İndirilenler'i gizle", "Hide the Recycle Bin and Downloads"),
-    ("Orta adanın sonundaki Geri Dönüşüm Kutusu ve İndirilenler simgeleri gösterilmez.", "The Recycle Bin and Downloads icons at the end of the middle island are not shown."),
+    ("Geri Dönüşüm Kutusu'nu gizle", "Hide the Recycle Bin"),
+    ("Orta adanın sonundaki Geri Dönüşüm Kutusu simgesi gösterilmez.", "The Recycle Bin icon at the end of the middle island is not shown."),
+    ("İndirilenler'i gizle", "Hide Downloads"),
+    ("Orta adanın sonundaki İndirilenler simgesi gösterilmez.", "The Downloads icon at the end of the middle island is not shown."),
     ("Sabitlenenlerle çalışanlar arasında ayırıcı", "Divider between pinned and running apps"),
     // (issue 705: the Turkish is the maintainer's to give; until then the key is the English)
     ("Show the badges apps put on their taskbar buttons", "Show the badges apps put on their taskbar buttons"),

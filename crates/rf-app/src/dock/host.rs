@@ -2327,6 +2327,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     // (the taskbar's hide may just have been switched: the slow watch would see it too)
     super::corners::refresh(cx);
     super::gaps::on_settings(cx);
+    super::bin_feed::on_settings(cx);
     super::band_backdrop::on_settings(cx);
 }
 
@@ -2620,8 +2621,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     super::corners::start(cx);
     // the room between the islands as a right-click target (nothing runs while the setting is off)
     super::gaps::on_settings(cx);
-    // the Recycle Bin's icon follows the bin
-    super::bin_feed::start(cx);
+    // the Recycle Bin's icon follows the bin (nothing runs while the bin is hidden)
+    super::bin_feed::on_settings(cx);
     // the thin dock first so `ThinHost` is ready before `band_backdrop::start` reads its state (issue 1065)
     super::thin::start(cx);
     // the full-edge backdrop strip behind the Dock (nothing runs while the setting is off)
