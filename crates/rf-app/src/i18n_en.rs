@@ -2797,6 +2797,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Arşiv girdisi bildirdiğinden çok daha büyük açılıyor; durduruldu", "An archive entry unpacks much larger than it declared; stopped"),
     ("Güvensiz arşiv girdisi (mutlak yol): {name}", "Unsafe archive entry (absolute path): {name}"),
     ("Güvensiz arşiv girdisi (yol geçişi): {name}", "Unsafe archive entry (path traversal): {name}"),
+    ("Güvensiz arşiv girdisi (bağlantı): {name}", "Unsafe archive entry (link): {name}"),
     ("Güvensiz arşiv girdisi (geçersiz ad): {name}", "Unsafe archive entry (invalid name): {name}"),
     ("Desteklenmeyen arşiv türü: {path}", "Unsupported archive type: {path}"),
     ("Tar arşivinde çok fazla girdi var", "The tar archive has too many entries"),
