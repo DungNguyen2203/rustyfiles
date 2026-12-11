@@ -286,6 +286,11 @@ pub fn sync_process(s: &Settings) {
         }
     }
     match plan(s.dock_enabled, running) {
+        // rustyfiles is this session's shell: its guard's host runs the dock. A dock started here would be met by that host, which
+        // leaves to it, and the guard would count that as a crash (2026-12-11, after an update had ended the guard).
+        Step::Start if shell_owns_the_dock(shell_switch_on(), rf_win::shell_switch::explorer_is_shell()) => {
+            log::info!("dock: rustyfiles is this session's shell: its guard starts the dock, not this process");
+        }
         Step::Start => match start_process() {
             Ok(()) => {
                 log::info!("dock: started");

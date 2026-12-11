@@ -788,6 +788,13 @@ pub fn main() {
         );
     }
 
+    // rustyfiles is this session's shell but its guard is gone (an update ends it): started again first (see `shell::lost_guard`).
+    // Only a start the user means (Velopack starts the app with no argument): never the background start, which a guard (or
+    // Explorer) makes, and never a test copy.
+    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !std::env::args().nth(1).is_some_and(|a| a.starts_with("--")) {
+        std::thread::spawn(shell::lost_guard::restart_if_lost);
+    }
+
     // As default file manager we also receive shell namespaces (Control Panel = "::{…}") and
     // non-folders: hand those back to Explorer so nothing becomes unreachable.
     // The folder check is bounded: an offline network path must not keep the window from
