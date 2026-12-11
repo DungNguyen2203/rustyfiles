@@ -1820,6 +1820,7 @@ impl FolderView {
                     .min_w_0()
                     .h(px(24.))
                     .ml(px(-RENAME_INSET))
+                    .mr(px(-(RENAME_INSET + 2.)))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -5179,11 +5180,13 @@ impl FolderView {
                 .children(list_check)
                 .child(div().size(icon_box).flex_shrink_0().relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
                 .child(
-                // the box grows to the left (border + padding) so the text keeps its place
+                // the box grows both ways, by its border and padding, so the text keeps the name's place and the name's width
+                // (grown only to the left, it was 5 px too narrow and the box scrolled a name that still fitted: issue 1778)
                 div()
                     .flex_1()
                     .h(px(24.))
                     .ml(px(-RENAME_INSET))
+                    .mr(px(-(RENAME_INSET + 2.)))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -8036,6 +8039,7 @@ impl FolderView {
                     // (as tall as the row at the tightest size)
                     .h(row_h.min(px(24.)))
                     .ml(px(-RENAME_INSET))
+                    .mr(px(-(RENAME_INSET + 2.)))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -9942,8 +9946,10 @@ fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> impl I
         .when(!sub.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).child(sub)))
 }
 
-/// Inline rename: how far the edit box reaches left of the name (its border plus padding), so
-/// the text inside starts exactly where the name was drawn.
+/// Inline rename: how far the edit box reaches left and right of the name (its border plus
+/// padding), so the text inside starts exactly where the name was drawn and has the same width to
+/// be read in. The two pixels beyond it on the right are the caret's: a box exactly as wide as the
+/// name still scrolled it, to keep the caret in view (issue 1778).
 const RENAME_INSET: f32 = 5.;
 /// How far the rename field is lifted: the kit's text field draws its line 2 px lower than the row draws the same name, so the
 /// name jumped down when F2 opened the box (issue 1146). Measured in Details (rows of 22 to 52 px), List and Columns.
