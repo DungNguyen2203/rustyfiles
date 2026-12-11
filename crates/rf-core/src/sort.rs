@@ -434,8 +434,8 @@ fn is_turkish_word(w: &str) -> bool {
     w.chars().any(|c| matches!(c, 'ç' | 'ğ' | 'ı' | 'ö' | 'ş' | 'ü' | 'Ç' | 'Ğ' | 'İ' | 'Ö' | 'Ş' | 'Ü'))
 }
 
-/// Applies `f(word, turkish_rules)` to each alphanumeric run, keeping separators as they are.
-fn map_words(s: &str, turkish: bool, f: impl Fn(&str, bool) -> String) -> String {
+/// Applies `f(word, turkish_rules)` to each word, keeping the separators as they are.
+fn map_words(s: &str, turkish: bool, join_apostrophes: bool, f: impl Fn(&str, bool) -> String) -> String {
     let mut out = String::with_capacity(s.len());
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String| {
@@ -444,8 +444,12 @@ fn map_words(s: &str, turkish: bool, f: impl Fn(&str, bool) -> String) -> String
             word.clear();
         }
     };
-    for c in s.chars() {
-        if c.is_alphanumeric() {
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        // A possessive or contraction stays one word in title case (issue 1919).
+        let inside_word = join_apostrophes && matches!(c, '\'' | '’') && !word.is_empty()
+            && chars.peek().is_some_and(|next| next.is_alphanumeric());
+        if c.is_alphanumeric() || inside_word {
             word.push(c);
         } else {
             flush(&mut word, &mut out);
@@ -473,11 +477,11 @@ fn lower_char(c: char, tr: bool) -> String {
 }
 
 fn upper_with(s: &str, turkish: bool) -> String {
-    map_words(s, turkish, |w, tr| w.chars().map(|c| upper_char(c, tr)).collect())
+    map_words(s, turkish, false, |w, tr| w.chars().map(|c| upper_char(c, tr)).collect())
 }
 
 fn lower_with(s: &str, turkish: bool) -> String {
-    map_words(s, turkish, |w, tr| w.chars().map(|c| lower_char(c, tr)).collect())
+    map_words(s, turkish, false, |w, tr| w.chars().map(|c| lower_char(c, tr)).collect())
 }
 
 /// "hELLO wORLD-foo" → "Hello World-Foo", with the same per-word Turkish rule.
@@ -486,7 +490,7 @@ pub fn title(s: &str) -> String {
 }
 
 fn title_with(s: &str, turkish: bool) -> String {
-    map_words(s, turkish, |w, tr| {
+    map_words(s, turkish, true, |w, tr| {
         let mut cs = w.chars();
         match cs.next() {
             Some(first) => upper_char(first, tr) + &cs.map(|c| lower_char(c, tr)).collect::<String>(),

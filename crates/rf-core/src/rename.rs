@@ -602,6 +602,13 @@ mod tests {
     }
 
     #[test]
+    fn title_case_keeps_apostrophes_inside_words() {
+        let s = RenameSpec::new(Mode::Case(CaseKind::Title));
+        let input = items(&["lIFE'S STorY.TXT", "iT’S-fINE.txt", "'qUOTED'_nAME.jpg"]);
+        assert_eq!(ok(compute(&input, &s)), ["Life's Story.TXT", "It’s-Fine.txt", "'Quoted'_Name.jpg"]);
+    }
+
+    #[test]
     fn prefix_suffix() {
         let s = RenameSpec::new(Mode::PrefixSuffix { prefix: "yeni_".into(), suffix: "_v2".into() });
         assert_eq!(ok(compute(&items(&["a.txt", ".env"]), &s)), ["yeni_a_v2.txt", "yeni_.env_v2"]);
