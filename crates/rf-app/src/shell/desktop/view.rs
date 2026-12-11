@@ -769,12 +769,24 @@ impl DesktopView {
                 return;
             };
             let canvas = b.canvas;
+            // the primary monitor's picture gives the colour Windows paints a bare desktop with (see rf-win's `desktop_colour`)
+            let primary = target.as_ref().is_none_or(|(r, _)| r.left == 0 && r.top == 0);
             let rendered = cx
                 .background_spawn(async move {
-                    match (cover, target) {
+                    let rendered = match (cover, target) {
                         (true, Some((rect, device))) => wall::render_cover(&wp, rect, &device, canvas, want, cache_dir),
                         _ => wall::render(&wp, canvas, want, cache_dir),
+                    };
+                    if primary
+                        && rendered.note.is_none()
+                        && rf_win::shellhost::mode::detect() == rf_win::shellhost::ShellMode::Shell
+                        && let Some(rgb) = rf_win::desktop_colour::average(&rendered.bitmap.data)
+                        && let Some(dir) = crate::settings::app_dir()
+                        && rf_win::desktop_colour::keep(&dir, rgb)
+                    {
+                        log::info!("desktop: the bare desktop's colour is the wallpaper's now ({})", rf_win::desktop_colour::format(rgb));
                     }
+                    rendered
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {

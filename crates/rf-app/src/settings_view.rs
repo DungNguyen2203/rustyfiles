@@ -5308,6 +5308,10 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     if let Err(e) = rf_win::shell_switch::set(&guard, false) {
                         log::warn!("shell switch off: {e}");
                     }
+                    // the user's own bare-desktop colour back in the registry (see rf-win's `desktop_colour`)
+                    if let Some(dir) = crate::settings::app_dir() {
+                        std::thread::spawn(move || rf_win::desktop_colour::give_back(&dir));
+                    }
                     window.refresh();
                     return;
                 }
