@@ -85,6 +85,14 @@ fn open_on_display(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: bool
     if paths.is_empty() {
         return;
     }
+    // An item on an SFTP server: the window reads and writes through Windows' own file calls, which take its `sftp://` address for a
+    // bad name (os error 123) and would offer attribute boxes and Apply for a file they cannot reach (issue 1379)
+    if paths.iter().any(|p| rf_win::sftp::is_sftp(p)) {
+        crate::status_center::start(cx, t!("Özellikler").to_string(), |_| {
+            Err(anyhow::anyhow!(t!("Properties are not shown for items on an SFTP server yet.")))
+        });
+        return;
+    }
     let key = same_items(&paths);
     if let Some(open) = open_window_for(&key, locked, cx) {
         if open.update(cx, |_, window, _| window.activate_window()).is_ok() {
@@ -452,6 +460,13 @@ fn is_root(p: &Path) -> bool {
 /// Text with a breaking point after each backslash (long paths wrap at folders).
 fn breakable(s: &str) -> String {
     s.replace('\\', "\\\u{200B}")
+}
+
+/// What [`breakable`] made, without its breaking points: a row's copy button hands the clipboard what it shows, and a folder path
+/// pasted into a terminal carried the zero width spaces, so `cd` found no such folder (issue 1879). Only a space right after a
+/// backslash is taken out, so text that is not a path is copied as it reads.
+fn unbreakable(s: &str) -> String {
+    s.replace("\\\u{200B}", "\\")
 }
 
 impl PropsView {
@@ -922,12 +937,13 @@ impl PropsView {
                 saved_web = Some(rf_win::internet_shortcut::save(&paths[0], shortcut, url).map_err(|e| named(&paths[0], &e))?);
             }
             if let Some(d) = &link {
-                // A shortcut in the Start menu of all users (ProgramData) needs an administrator; Windows answers "access denied"
-                // (0x80070005). Said plainly, as for a drive's label: we never elevate (issue 384).
-                rf_win::shortcut::save(&paths[0], d).map_err(|e| {
-                    let text = format!("{e:#}");
-                    if text.contains("0x80070005") { t!("Bu kısayolu değiştirmek yönetici izni ister").to_string() } else { named(&paths[0], &text) }
-                })?;
+                if let Err(e) = rf_win::shortcut::save(&paths[0], d) {
+                    if rf_win::shortcut::is_access_denied(&e) {
+                        crate::admin_helper::save_shortcut(&paths[0], d)?;
+                    } else {
+                        return Err(named(&paths[0], &format!("{e:#}")));
+                    }
+                }
             }
             if let Some((was, now)) = &desc {
                 rf_win::props::set_editable(&paths[0], was, now).map_err(|e| named(&paths[0], &format!("{e:#}")))?;
@@ -1102,6 +1118,10 @@ impl PropsView {
 
     fn pages(&self) -> Vec<(Page, &'static str)> {
         let mut pages = vec![(Page::General, t!("Genel"))];
+        // an item inside an archive has no file of its own: security, details, sharing and hashes all read the disk (issue 1271)
+        if self.in_archive() {
+            return pages;
+        }
         let Some(path) = self.single() else { return pages };
         let Some(Ok(info)) = &self.info else { return pages };
         if self.link.is_some() {
@@ -1155,7 +1175,7 @@ impl PropsView {
                     if let Some(d) = self.pe.as_ref().and_then(|pe| pe.description.clone()).filter(|_| runs) {
                         card1.push(row(p, t!("Açıklama"), d));
                     }
-                    if !i.is_dir && !runs {
+                    if !i.is_dir && !runs && !self.in_archive() {
                         let app = i.opens_with.clone().unwrap_or_else(|| t!("Seçilmedi").to_string());
                         card1.push(row_with(
                             p,
@@ -1207,17 +1227,22 @@ impl PropsView {
         out.push(card(p, card1));
 
         if let Some(Ok(i)) = &self.info {
-            out.push(card(
-                p,
-                vec![
-                    row(p, t!("Oluşturulma"), format::datetime_full(i.created_ms)),
-                    row(p, t!("Değiştirilme"), format::datetime_full(i.modified_ms)),
-                    row(p, t!("Erişim"), format::datetime_full(i.accessed_ms)),
-                ],
-            ));
+            // (an archive keeps some of the three times or none: the ones it does not keep are left out, not shown empty)
+            let archived = self.in_archive();
+            let times: Vec<AnyElement> = [(t!("Oluşturulma"), i.created_ms), (t!("Değiştirilme"), i.modified_ms), (t!("Erişim"), i.accessed_ms)]
+                .into_iter()
+                .filter(|(_, ms)| !archived || *ms > 0)
+                .map(|(label, ms)| row(p, label, format::datetime_full(ms)))
+                .collect();
+            if !times.is_empty() {
+                out.push(card(p, times));
+            }
         }
 
-        out.push(self.render_attrs(p, cx));
+        // (the attributes of an item inside an archive cannot be set: there is no file to set them on)
+        if !self.in_archive() {
+            out.push(self.render_attrs(p, cx));
+        }
 
         if self.blocked {
             let on = self.unblock;
@@ -2095,7 +2120,7 @@ fn value_cell(p: &Palette, group: SharedString, v: String) -> AnyElement {
                     .group_hover(group, |s| s.visible())
                     .hover(|s| s.bg(p.hover))
                     .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Kopyala")).build(w, cx))
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(unbreakable(&copy))))
                     .child(Icon::new(L::Copy).size(px(13.))),
             )
         })
@@ -2420,7 +2445,22 @@ impl Render for PropsView {
 
 #[cfg(test)]
 mod tests {
-    use super::{ARCHIVE, AtomicBool, NOT_INDEXED, Path, READONLY, attrs_from, is_pe, is_root, merge_attrs, signable, title_bar_content_width, walk};
+    use super::{
+        ARCHIVE, AtomicBool, NOT_INDEXED, Path, READONLY, attrs_from, breakable, is_pe, is_root, merge_attrs, signable, title_bar_content_width, unbreakable,
+        walk,
+    };
+
+    #[test]
+    fn a_copied_location_keeps_the_text_a_terminal_can_open() {
+        // (issue 1879: the row's copy button handed cmd the zero width spaces that let the path wrap)
+        let dir = r"C:\Users\Ornek\Music";
+        assert!(breakable(dir).contains('\u{200B}'));
+        assert_eq!(unbreakable(&breakable(dir)), dir);
+        // a row that was never made breakable is copied as it reads, and a name's own zero width space is not mistaken for one
+        assert_eq!(unbreakable("3,53 MB (3.699.550 bayt)"), "3,53 MB (3.699.550 bayt)");
+        assert_eq!(unbreakable(&breakable("a\u{200B}b.txt")), "a\u{200B}b.txt");
+        assert_eq!(unbreakable(r"C:\a\ b"), r"C:\a\ b");
+    }
 
     #[test]
     fn title_bar_content_leaves_room_for_window_controls() {
