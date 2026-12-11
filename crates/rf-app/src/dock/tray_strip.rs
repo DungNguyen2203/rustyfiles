@@ -980,7 +980,10 @@ fn finish_click(ps: &PressState, cursor: (i32, i32), cx: &mut App) {
     if matches!(ps.source, Source::Overflow(_)) {
         if ts::asks_for_menu(kind) {
             super::panel::hold_for_menu(cx);
-        } else if !ts::keeps_panel_open(kind) {
+        } else if ts::keeps_panel_open(kind) {
+            // (and a menu the program answers it with holds the panel as a right click's does)
+            super::panel::hold_for_left_click(cx);
+        } else {
             super::panel::close(CloseCause::Chosen, cx);
         }
     }
