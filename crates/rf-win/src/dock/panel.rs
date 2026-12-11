@@ -377,6 +377,7 @@ pub fn client_origin_in_window(hwnd: isize) -> (i32, i32) {
 /// goes, which is what `place` worked out and what is seen: a window rectangle that is `r` itself would put the visible panel
 /// inside the invisible frame, 8 px in on three sides, if the window has one.
 pub fn show_at(hwnd: isize, r: Rect) -> bool {
+    super::island::remember(hwnd, r);
     let outer = outer_for_client(r, frame_insets(hwnd));
     unsafe {
         SetWindowPos(HWND(hwnd as *mut _), Some(HWND_TOPMOST), outer.left, outer.top, outer.width().max(1), outer.height().max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW).is_ok()
