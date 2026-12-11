@@ -935,7 +935,10 @@ impl DesktopView {
         let image = self.icon_for(it, frame, cx);
         let visual: AnyElement = match image {
             Some(im) => img(im).size(px(icon_l)).object_fit(ObjectFit::Contain).into_any_element(),
-            None => Self::fallback_icon(it, icon_l, p.dark),
+            None => {
+                crate::shell::timing::icon_pending(&it.name);
+                Self::fallback_icon(it, icon_l, p.dark)
+            }
         };
         let label_top = self.map.len(tl.label_top() as f32);
         let label: AnyElement = match (&renaming, &lines) {
@@ -1130,6 +1133,7 @@ impl DesktopView {
 impl Render for DesktopView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        crate::shell::timing::mark("desktop: first render");
         if !std::mem::replace(&mut self.focused_once, true) {
             window.focus(&self.focus, cx);
         }
@@ -1196,6 +1200,7 @@ impl Render for DesktopView {
             let ro = self.read_only();
             let hot: Option<ItemId> = self.drag.as_ref().and_then(|d| d.over.as_ref().filter(|o| drop::lights_up(&d.ids, o, d.files, ro)).map(|o| o.id.clone()));
             let order: Vec<(usize, DesktopItem)> = self.placed.iter().filter_map(|pl| self.by_id.get(&pl.id).map(|i| (*i, self.items[*i].clone()))).collect();
+            crate::shell::timing::frame_begin();
             for (ix, it) in &order {
                 let Some(cell) = self.cell_rect_of(&it.id) else { continue };
                 let at_rest = !dragging.contains(&it.id);
@@ -1206,6 +1211,7 @@ impl Render for DesktopView {
                     ghosts.push(self.tile(*ix, it, cell, delta, Look::Ghost, false, frame, window, cx));
                 }
             }
+            crate::shell::timing::frame_done(order.len());
             // where the grabbed icon would land, outlined, unless the pointer is over something that takes the files
             if let (Some(d), Some(g)) = (self.drag.as_ref(), self.grid.as_ref())
                 && let Some(cell) = self.cell_rect_of(&d.grabbed)

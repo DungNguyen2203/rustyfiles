@@ -28,6 +28,7 @@ pub mod live;
 pub mod probe;
 pub mod startup;
 pub mod theme;
+pub mod timing;
 pub mod switcher;
 pub mod trayhost;
 pub mod taskbar_hide;

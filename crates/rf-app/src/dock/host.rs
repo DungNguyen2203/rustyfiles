@@ -2665,7 +2665,10 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         });
     }
     on_message_loop(cx, || match rf_win::shellhost::ready::signal_if_asked() {
-        Ok(true) => log::info!("shell: the guard was told the desktop is ready"),
+        Ok(true) => {
+            crate::shell::timing::mark("the guard was told the desktop is ready");
+            log::info!("shell: the guard was told the desktop is ready")
+        }
         Ok(false) => {}
         Err(e) => log::warn!("shell: the guard could not be told the desktop is ready: {e}"),
     });
