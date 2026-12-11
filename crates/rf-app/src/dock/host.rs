@@ -618,7 +618,7 @@ pub fn right_island_on(mon: MonId, cx: &App) -> Option<Entity<RightIsland>> {
     cx.try_global::<Host>()?.dock(mon)?.right.clone()
 }
 
-/// Every dock's right island (the bell's dot is on all of them).
+/// Every dock's right island (the bell's badge is on all of them).
 pub fn right_islands(cx: &App) -> Vec<Entity<RightIsland>> {
     cx.try_global::<Host>().map(|h| h.docks.iter().filter_map(|d| d.right.clone()).collect()).unwrap_or_default()
 }
@@ -2219,7 +2219,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         let scale = env.scale;
         publish_env(scale, cx);
     }
-    // the bell's dot follows its setting
+    // the bell's badge follows its setting
     super::notif_state::sync(cx);
     // (read by every island's next look at its backdrop)
     super::backdrop::set_adaptive(cx.global::<Settings>().dock_adaptive_tone);
@@ -2604,7 +2604,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     super::panel::init_extra(cx);
     // what the right island's symbols follow all the time (sound, network)
     if let Some(right) = sys_right {
-        // (the bell's dot: a count of the notifications, followed only with the setting on)
+        // (the bell's badge: a count of the notifications, followed only with the setting on)
         super::notif_state::init(right.clone(), cx);
         super::sysstate::start(right, cx);
     }
