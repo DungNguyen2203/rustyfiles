@@ -2970,6 +2970,8 @@ impl FolderView {
                 .ok();
         } else {
         let spec = (self.filter.clone(), self.sort, self.group, self.sort_then);
+        // a folder another launch handed over is being read already, since its line arrived (launch_prefetch)
+        let ahead = if soft { None } else { crate::launch_prefetch::take(&path) };
         std::thread::Builder::new()
             .name("rf-list".into())
             .spawn(move || {
@@ -2993,11 +2995,17 @@ impl FolderView {
                                 None => format!("{e:#}"),
                             }),
                     },
-                    None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
-                        all.extend(b.iter().cloned());
-                        let _ = tx2.unbounded_send(Msg::Batch(b));
-                    })
-                    .map_err(|e| e.to_string()),
+                    None => match ahead {
+                        Some((rx, ahead_cancel)) => crate::launch_prefetch::relay(rx, ahead_cancel, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                            all.extend(b.iter().cloned());
+                            let _ = tx2.unbounded_send(Msg::Batch(b));
+                        }),
+                        None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                            all.extend(b.iter().cloned());
+                            let _ = tx2.unbounded_send(Msg::Batch(b));
+                        })
+                        .map_err(|e| e.to_string()),
+                    },
                 };
                 // (a sort by tag or path is made from ranks the view makes after the listing: a by-name view
                 // made here would be thrown away)

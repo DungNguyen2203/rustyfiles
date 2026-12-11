@@ -60,6 +60,7 @@ mod icons;
 mod icon_theme;
 mod keymap_editor;
 mod last_window;
+mod launch_prefetch;
 mod logfile;
 mod layouts;
 pub mod look;
