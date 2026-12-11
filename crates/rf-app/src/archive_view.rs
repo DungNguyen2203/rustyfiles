@@ -370,24 +370,59 @@ pub fn forget(archive: &Path) {
     }
 }
 
+/// A nonempty folder prefix ends at a path separator, so it does not match similarly named siblings.
+fn member_prefix(inner: &Path) -> String {
+    let path = inner.to_string_lossy().replace('\\', "/");
+    let mut prefix = path.trim_matches('/').to_string();
+    if !prefix.is_empty() {
+        prefix.push('/');
+    }
+    prefix
+}
+
+/// Directory properties come from the cached member listing (issue 1271).
+pub(crate) fn folder_size(archive: &Path, inner: &Path, cancelled: &dyn Fn() -> bool) -> Option<rf_win::foldersize::FolderSize> {
+    let entries = listing(archive).ok()?;
+    folder_size_from_members(&entries, inner, cancelled)
+}
+
+fn folder_size_from_members(
+    entries: &[rf_archive::ArchiveEntry],
+    inner: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<rf_win::foldersize::FolderSize> {
+    let prefix = member_prefix(inner);
+    let mut size = rf_win::foldersize::FolderSize::default();
+    let mut dirs = std::collections::HashSet::new();
+    for entry in entries {
+        if cancelled() {
+            return None;
+        }
+        let path = entry.path.replace('\\', "/");
+        let Some(relative) = path.trim_matches('/').strip_prefix(&prefix).filter(|rest| !rest.is_empty()) else { continue };
+        // Some archive formats omit directory entries. Include the parents implied by a member's path.
+        for (end, _) in relative.match_indices('/') {
+            dirs.insert(relative[..end].to_string());
+        }
+        if entry.is_dir {
+            dirs.insert(relative.to_string());
+        } else {
+            size.files += 1;
+            size.bytes = size.bytes.saturating_add(entry.size);
+        }
+    }
+    size.dirs = dirs.len() as u64;
+    Some(size)
+}
+
 /// The entries directly inside `inner` (folders implied by deeper paths included).
 pub fn list_inside(archive: &Path, inner: &Path) -> anyhow::Result<Vec<Entry>> {
     let l = listing(archive)?;
-    let prefix: String = inner.to_string_lossy().replace('\\', "/").trim_matches('/').to_string();
+    let prefix = member_prefix(inner);
     let mut out: BTreeMap<String, Entry> = BTreeMap::new();
     for e in l.iter() {
         let p = e.path.replace('\\', "/");
-        let p = p.trim_matches('/');
-        let rest = if prefix.is_empty() {
-            p
-        } else if let Some(r) = p.strip_prefix(&prefix).and_then(|r| r.strip_prefix('/')) {
-            r
-        } else {
-            continue;
-        };
-        if rest.is_empty() {
-            continue;
-        }
+        let Some(rest) = p.trim_matches('/').strip_prefix(&prefix).filter(|rest| !rest.is_empty()) else { continue };
         match rest.split_once('/') {
             // a deeper entry: its first component is a folder here
             Some((dir, _)) => {
@@ -639,6 +674,27 @@ fn names(paths: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archived_folder_size_counts_descendants_from_the_listing() {
+        let item = |path: &str, size, is_dir| rf_archive::ArchiveEntry {
+            path: path.into(), size, is_dir, packed: 0, modified_ms: 0, encrypted: false,
+        };
+        let entries = [
+            item("album/photos/", 0, true),
+            item("album/photos/front.jpg", 5, false),
+            item("album\\photos\\day\\second.jpg", 11, false),
+            item("album/photos/day/", 0, true),
+            item("album/photos/empty/", 0, true),
+            item("album/photos/nested/sub/note.txt", 13, false),
+            item("album/photos-old/large.jpg", 999, false),
+        ];
+        let inner = Path::new(r"album\photos");
+        let size = folder_size_from_members(&entries, inner, &|| false).unwrap();
+        assert_eq!(size, rf_win::foldersize::FolderSize { bytes: 29, files: 3, dirs: 4, allocated: None });
+        assert_eq!(folder_size_from_members(&entries, Path::new("album/photos/empty"), &|| false), Some(Default::default()));
+        assert_eq!(folder_size_from_members(&entries, inner, &|| true), None);
+    }
 
     #[test]
     fn the_pane_extracts_small_members_at_once_big_ones_after_a_rest_and_huge_ones_only_when_asked() {
