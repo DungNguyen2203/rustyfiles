@@ -1416,6 +1416,8 @@ pub struct Settings {
     pub web_search: WebSearch,
     /// Chrome's and Edge's bookmarks are searched too (read on this PC only).
     pub quick_search_bookmarks: bool,
+    /// Maximum file and folder matches shown in HyperSearch (issue 1847).
+    pub quick_search_file_limit: usize,
     /// With nothing typed, HyperSearch lists what was opened lately; off: it shows nothing until something is typed (issue 41:
     /// "Add an option to show/hide recent searches").
     pub quick_search_recent: bool,
@@ -1964,6 +1966,7 @@ impl Default for Settings {
             quick_search_keys: "alt-space".into(),
             web_search: WebSearch::Google,
             quick_search_bookmarks: true,
+            quick_search_file_limit: crate::quick_search::DEFAULT_FILE_RESULT_LIMIT,
             quick_search_recent: true,
             palette_folder_history: true,
             dock_enabled: false,
@@ -2307,6 +2310,10 @@ const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
 const DEFAULT_EXPLORER_SIDEBAR_WIDTH: f32 = 366.;
 
 impl Settings {
+    pub(crate) fn quick_search_file_limit(&self) -> usize {
+        self.quick_search_file_limit.clamp(1, crate::quick_search::MAX_FILE_RESULT_LIMIT)
+    }
+
     /// Whether a sidebar section is folded shut (`sidebar_folded`).
     pub(crate) fn sidebar_section_folded(&self, key: &str) -> bool {
         self.sidebar_folded.iter().any(|k| k == key)
@@ -2532,7 +2539,7 @@ impl Settings {
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);
         crate::i18n::set(self.language);
         crate::aliases::set(self.folder_aliases.clone());
-        crate::quick_search::set_include_hidden(self.show_hidden);
+        crate::quick_search::set_file_search_options(self.show_hidden, self.quick_search_file_limit());
         rf_win::openrules::set(self.open_rules.clone());
         rf_win::openrules::set_open_alone(self.open_packaged_alone);
         rf_win::shell::set_terminal(&self.terminal_path, &self.terminal_profile);
@@ -2785,6 +2792,22 @@ pub fn update_live(cx: &mut App, f: impl FnOnce(&mut Settings)) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hypersearch_file_result_limit_defaults_and_survives_save_and_load() {
+        let mut settings = super::Settings::parse_lenient("quick_search = true\n").unwrap();
+        assert_eq!(settings.quick_search_file_limit(), 7);
+
+        settings.quick_search_file_limit = 30;
+        let text = toml::to_string_pretty(&settings).unwrap();
+        let mut restored = super::Settings::parse_migrated(&text).unwrap();
+        assert_eq!(restored.quick_search_file_limit(), 30);
+
+        restored.quick_search_file_limit = 0;
+        assert_eq!(restored.quick_search_file_limit(), 1);
+        restored.quick_search_file_limit = usize::MAX;
+        assert_eq!(restored.quick_search_file_limit(), 60);
+    }
+
     /// Issue 1800: an FTP folder pinned to the sidebar came back as `ftp:\...`. The settings file keeps it as it was.
     #[test]
     fn an_ftp_pin_survives_a_save_and_a_load() {
