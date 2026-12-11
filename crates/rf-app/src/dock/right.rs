@@ -265,10 +265,13 @@ impl RightIsland {
             return Vec::new();
         }
         let (removable, languages, mode) = (!super::eject_view::drives(cx).is_empty(), self.lang.languages(), !self.lang.ime.is_empty() || self.ime_off());
-        match cx.try_global::<crate::settings::Settings>() {
+        let list = match cx.try_global::<crate::settings::Settings>() {
             Some(s) => status_order::drawn(&s.dock_status_order, &s.dock_status_hidden, removable, languages, mode, super::sysstate::has_battery(cx)),
             None => status_order::drawn(&[], &[], removable, languages, mode, super::sysstate::has_battery(cx)),
-        }
+        };
+        // the tray strip leaves Windows Security's own icon out while this button is drawn (tray_feed: no second shield)
+        super::tray_feed::SECURITY_BUTTON_SHOWN.store(list.contains(&Status::Security), std::sync::atomic::Ordering::Relaxed);
+        list
     }
 
     /// Nothing can be typed in while an IME is in use (the desktop in front): the IME's mode is a cross, as on Windows' taskbar.
