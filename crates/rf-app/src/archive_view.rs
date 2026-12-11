@@ -393,22 +393,25 @@ fn folder_size_from_members(
 ) -> Option<rf_win::foldersize::FolderSize> {
     let prefix = member_prefix(inner);
     let mut size = rf_win::foldersize::FolderSize::default();
-    let mut dirs = std::collections::HashSet::new();
+    let mut dirs = HashMap::new();
     for entry in entries {
         if cancelled() {
             return None;
         }
         let path = entry.path.replace('\\', "/");
         let Some(relative) = path.trim_matches('/').strip_prefix(&prefix).filter(|rest| !rest.is_empty()) else { continue };
-        // Some archive formats omit directory entries. Include the parents implied by a member's path.
-        for (end, _) in relative.match_indices('/') {
-            dirs.insert(relative[..end].to_string());
-        }
-        if entry.is_dir {
-            dirs.insert(relative.to_string());
+        let directory = if entry.is_dir {
+            relative
         } else {
             size.files += 1;
             size.bytes = size.bytes.saturating_add(entry.size);
+            relative.rsplit_once('/').map_or("", |(parent, _)| parent)
+        };
+        // Include implied directories. Parent IDs let us store each component without copying whole ancestor paths.
+        let mut parent = 0;
+        for name in directory.split('/').filter(|name| !name.is_empty()) {
+            let next_id = dirs.len() + 1;
+            parent = *dirs.entry((parent, name.to_string())).or_insert(next_id);
         }
     }
     size.dirs = dirs.len() as u64;
