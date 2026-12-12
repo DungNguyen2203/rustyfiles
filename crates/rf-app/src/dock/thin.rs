@@ -248,7 +248,8 @@ pub fn start(cx: &mut App) {
     }
     let (tx, mut rx) = unbounded::<()>();
     *KICK.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
-    let mons = host::dock_monitors(cx).into_iter().map(|(id, _)| MonThin::new(id, false)).collect();
+    let mons: Vec<MonThin> = host::dock_monitors(cx).into_iter().map(|(id, _)| MonThin::new(id, false)).collect();
+    log::info!("dock: the thin dock starts with docks {:?}", mons.iter().map(|m| m.mon.0).collect::<Vec<_>>());
     cx.set_global(ThinHost {
         mons,
         enabled: false,
@@ -296,6 +297,7 @@ pub fn docks_changed(cx: &mut App) {
     for id in rf_win::dock::monitors::new_ids(&have, &ids) {
         h.mons.push(MonThin::new(id, enabled));
     }
+    log::info!("dock: the thin dock follows docks {:?}", h.mons.iter().map(|m| m.mon.0).collect::<Vec<_>>());
     layout_applied(cx);
     if watch_maximized {
         // (the new dock's monitor may have a maximised window already)
@@ -468,14 +470,18 @@ fn apply_maximized(seen: Vec<(MonId, bool)>, cx: &mut App) -> bool {
     for (id, now) in seen {
         // (the one-bar style: as if a window stood on every band, see `ThinHost::one_bar`)
         let now = now || one_bar;
-        if let Some(m) = h.mon_mut(id)
-            && m.model.inputs.maximized != now
-        {
+        // (at info, and a dock the walk asked about but that has no thin state of its own at warn: on a second monitor the thin dock and
+        // the one bar did not follow a maximised window that the walk itself does find, 2026-12-12, and this is where the two part)
+        let Some(m) = h.mon_mut(id) else {
+            log::warn!("dock: the walk asked about dock {} but the thin dock keeps no state for it", id.0);
+            continue;
+        };
+        if m.model.inputs.maximized != now {
             m.model.inputs.maximized = now;
             if !now {
                 m.model.inputs.near = false;
             }
-            log::debug!("dock: a window on the band is {} on the monitor of dock {}", if now { "there" } else { "gone" }, id.0);
+            log::info!("dock: a window on the band is {} on the monitor of dock {}", if now { "there" } else { "gone" }, id.0);
             changed.push(id);
         }
     }
