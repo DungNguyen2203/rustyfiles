@@ -1105,5 +1105,8 @@
 "“%@” can be watched while it downloads with IINA or VLC, once one of them is installed. The file opens as usual when it has finished.": "“%@” pode ser assistido enquanto é baixado com o IINA ou o VLC, quando um deles estiver instalado. O arquivo abre como de costume quando terminar.",
 "%lld downloading": "%lld baixando",
 "Not running": "Não está em execução",
-"%lld folders could not be read": "%lld pastas não puderam ser lidas"
+"%lld folders could not be read": "%lld pastas não puderam ser lidas",
+"Status": "Status",
+"Online-only": "Somente online",
+"Available on this device": "Disponível neste dispositivo"
 }

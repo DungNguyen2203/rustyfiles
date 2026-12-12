@@ -893,7 +893,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         displayedFolder = folder
         self.url = url
         self.archive = archive
-        if isGathered != columnsGathered { rebuildColumns() }
+        if isGathered != columnsGathered || isCloudFolder != columnsCloud { rebuildColumns() }
         arrange(folder)
         hideSettings()
         loadColumnData(url)
@@ -1709,6 +1709,22 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     var onFocus: (() -> Void)?
     /// Whether the columns were made for a gathered listing (with the Folder column).
     var columnsGathered = false
+    var columnsCloud = false
+
+    /// A folder of iCloud Drive or of a File Provider (Google Drive, Dropbox, OneDrive…): its
+    /// items can be online-only, so the list shows the Status column (issue 1719).
+    var isCloudFolder: Bool {
+        guard let url, url.isFileURL, archive == nil else { return false }
+        let lib = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
+        let p = url.path
+        return p.hasPrefix(lib + "/CloudStorage/") || p.hasPrefix(lib + "/Mobile Documents/")
+    }
+
+    /// Whether an item's contents are still in the cloud (macOS marks it "dataless").
+    static func isOnlineOnly(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0 && st.st_flags & 0x4000_0000 != 0
+    }
     /// The grid's groups: the first row of each, and its title.
     var gridStarts: [Int] = [0]
     var gridTitles: [String] = []
@@ -2347,8 +2363,18 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         cell.alignRight = col == .size
         cell.isLink = false
         cell.onClick = nil
+        cell.icon = nil
         cell.alphaValue = faded(item, row: row) ? 0.5 : 1
         switch col {
+        case .status:
+            // as on Windows: a cloud for online-only, a quiet check for what is on this Mac
+            if let path = folder.childPath(row: UInt32(row)), Self.isOnlineOnly(path) {
+                cell.icon = ("cloud", true)
+                cell.text = String(localized: "Online-only")
+            } else {
+                cell.icon = ("circle-check", false)
+                cell.text = String(localized: "Available on this device")
+            }
         case .modified: cell.text = display.date(item.modifiedMs)
         case .created: cell.text = item.createdMs > 0 ? display.date(item.createdMs) : ""
         case .tags: cell.text = tagsByName[item.name] ?? ""
@@ -2998,7 +3024,8 @@ extension FileListController {
     func rebuildColumns() {
         for c in table.tableColumns { table.removeTableColumn(c) }
         columnsGathered = isGathered
-        let cols = [ListColumn.name] + (isGathered ? [.folder] : []) + AppSettings.columns
+        columnsCloud = isCloudFolder
+        let cols = [ListColumn.name] + (isGathered ? [.folder] : []) + AppSettings.columns + (columnsCloud ? [.status] : [])
         for (i, col) in cols.enumerated() {
             let c = NSTableColumn(identifier: .init(col.rawValue))
             c.width = col.defaultWidth + (col == .name ? ListGeometry.lead : 0) + (i == cols.count - 1 ? geometry.trail : 0)

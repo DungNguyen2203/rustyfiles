@@ -1105,5 +1105,8 @@
 "“%@” can be watched while it downloads with IINA or VLC, once one of them is installed. The file opens as usual when it has finished.": "„%@“ galima žiūrėti atsisiunčiant su IINA arba VLC, jei viena iš jų įdiegta. Baigus failas atsidaro kaip įprasta.",
 "%lld downloading": "Atsisiunčiama: %lld",
 "Not running": "Neveikia",
-"%lld folders could not be read": "%lld aplankų nepavyko perskaityti"
+"%lld folders could not be read": "%lld aplankų nepavyko perskaityti",
+"Status": "Būsena",
+"Online-only": "Tik internete",
+"Available on this device": "Pasiekiama šiame įrenginyje"
 }

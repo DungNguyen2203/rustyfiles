@@ -1105,5 +1105,8 @@
 "“%@” can be watched while it downloads with IINA or VLC, once one of them is installed. The file opens as usual when it has finished.": "“%@” dapat ditonton selama diunduh dengan IINA atau VLC, jika salah satunya terpasang. Berkas terbuka seperti biasa setelah selesai.",
 "%lld downloading": "%lld sedang diunduh",
 "Not running": "Tidak berjalan",
-"%lld folders could not be read": "%lld folder tidak dapat dibaca"
+"%lld folders could not be read": "%lld folder tidak dapat dibaca",
+"Status": "Status",
+"Online-only": "Hanya online",
+"Available on this device": "Tersedia di perangkat ini"
 }

@@ -1105,5 +1105,8 @@
 "“%@” can be watched while it downloads with IINA or VLC, once one of them is installed. The file opens as usual when it has finished.": "”%@” kan ses medan den hämtas med IINA eller VLC, när något av dem är installerat. Filen öppnas som vanligt när den är klar.",
 "%lld downloading": "%lld hämtas",
 "Not running": "Körs inte",
-"%lld folders could not be read": "%lld mappar kunde inte läsas"
+"%lld folders could not be read": "%lld mappar kunde inte läsas",
+"Status": "Status",
+"Online-only": "Endast online",
+"Available on this device": "Tillgänglig på den här enheten"
 }

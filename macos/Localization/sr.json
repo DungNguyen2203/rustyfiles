@@ -1105,5 +1105,8 @@
 "“%@” can be watched while it downloads with IINA or VLC, once one of them is installed. The file opens as usual when it has finished.": "„%@“ може да се гледа док се преузима помоћу IINA или VLC-а, када је један од њих инсталиран. Датотека се отвара као и обично када се заврши.",
 "%lld downloading": "Преузима се: %lld",
 "Not running": "Не ради",
-"%lld folders could not be read": "%lld фасцикли није могуће прочитати"
+"%lld folders could not be read": "%lld фасцикли није могуће прочитати",
+"Status": "Стање",
+"Online-only": "Само на мрежи",
+"Available on this device": "Доступно на овом уређају"
 }

@@ -1105,5 +1105,8 @@
 "“%@” can be watched while it downloads with IINA or VLC, once one of them is installed. The file opens as usual when it has finished.": "«%@» можна глядзець падчас спампоўвання ў IINA або VLC, калі ўсталяваны адзін з іх. Калі спампоўванне скончыцца, файл адкрываецца як звычайна.",
 "%lld downloading": "Спампоўваецца: %lld",
 "Not running": "Не працуе",
-"%lld folders could not be read": "%lld папак не ўдалося прачытаць"
+"%lld folders could not be read": "%lld папак не ўдалося прачытаць",
+"Status": "Статус",
+"Online-only": "Толькі ў сетцы",
+"Available on this device": "Даступна на гэтай прыладзе"
 }
