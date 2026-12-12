@@ -943,11 +943,6 @@ fn filter_enter_target(visible: &[u32], selected: &HashSet<u32>, arrow_used: boo
     Some(if opens_on_single_click(first) { FilterEnter::OpenFirst(first) } else { FilterEnter::SelectFirst })
 }
 
-struct ColumnWatch {
-    _watch: Option<rf_win::watch::DirWatch>,
-    _task: gpui_kit::Task<()>,
-}
-
 pub struct FolderView {
     pub history: History,
     /// Set by the workspace while this view is one of two panes.
@@ -1209,10 +1204,7 @@ pub struct FolderView {
     /// What the side columns were listed with (the Open/Save window's type patterns, folders only, the sort): the cache is
     /// emptied when it changes (see `ensure_column`).
     column_spec: Option<(String, bool, SortSpec)>,
-    /// A pending listing is stale if a change arrived before it finished.
-    column_pending: HashMap<PathBuf, bool>,
-    /// Watches for the current side columns. A released folder stays at `None` until it leaves the columns.
-    column_watchers: HashMap<PathBuf, Option<ColumnWatch>>,
+    column_reads: ColumnReads,
     /// Folder sizes for the Size column: clicked ("Boyutu hesapla") or all visible ones
     /// (Settings → "Calculate folder sizes").
     folder_sizes: std::collections::HashMap<PathBuf, DirSize>,
@@ -1504,8 +1496,7 @@ impl FolderView {
             git_commits: None,
             column_cache: Default::default(),
             column_spec: None,
-            column_pending: HashMap::new(),
-            column_watchers: HashMap::new(),
+            column_reads: ColumnReads::default(),
             folder_sizes: Default::default(),
             adaptive_pending: false,
             layout_seeded: false,
@@ -1747,77 +1738,20 @@ impl FolderView {
 
     fn invalidate_columns(&mut self) {
         self.column_cache.clear();
-        self.column_pending.values_mut().for_each(|stale| *stale = true);
-    }
-
-    fn invalidate_column(&mut self, dir: &Path) {
-        self.column_cache.remove(dir);
-        if let Some(stale) = self.column_pending.get_mut(dir) {
-            *stale = true;
-        }
-    }
-
-    /// Drop handles before a folder is moved or removed (issue 1236).
-    pub(crate) fn release_column_watches(&mut self, moving: impl Fn(&Path) -> bool) {
-        let dirs: Vec<PathBuf> = self.column_watchers.keys().filter(|dir| moving(dir)).cloned().collect();
-        for dir in dirs {
-            self.column_watchers.insert(dir.clone(), None);
-            self.invalidate_column(&dir);
-        }
-    }
-
-    fn watch_column(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        let watched = dir.clone();
-        let (tx, mut rx) = mpsc::unbounded();
-        let setup = cx.background_spawn(async move {
-            rf_win::watch::watch_dir(&watched, Duration::from_millis(250), move || {
-                let _ = tx.unbounded_send(());
-            })
-            .map_err(|e| watch_failed(&watched, &e))
-            .ok()
-        });
-        let path = dir.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let Some(watch) = setup.await else { return };
-            let installed = this.update(cx, |view, cx| {
-                let Some(Some(column)) = view.column_watchers.get_mut(&path) else { return false };
-                column._watch = Some(watch);
-                // Read again once the watch is live: a change during setup could have been missed (issue 1787).
-                view.invalidate_column(&path);
-                cx.notify();
-                true
-            }).unwrap_or(false);
-            if !installed {
-                return;
-            }
-            while rx.next().await.is_some() {
-                if this.update(cx, |view, cx| {
-                    view.invalidate_column(&path);
-                    cx.notify();
-                }).is_err() {
-                    break;
-                }
-            }
-        });
-        self.column_watchers.insert(dir, Some(ColumnWatch { _watch: None, _task: task }));
+        self.column_reads.invalidate();
     }
 
     fn ensure_column(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        // Unlike the current folder, the ancestor and preview columns need their own change notifications (issue 1787).
-        if !self.column_watchers.contains_key(&dir) && !rf_win::ftp::is_ftp(&dir) && !crate::nav_touch::may_hold_archive(&dir) {
-            self.invalidate_column(&dir);
-            self.watch_column(dir.clone(), cx);
-        }
         // (listed with other types or another order: everything is listed again)
         let now = (self.filter.patterns.clone(), self.filter.folders_only, self.sort);
         if self.column_spec.as_ref() != Some(&now) {
             self.invalidate_columns();
             self.column_spec = Some(now);
         }
-        if self.column_cache.contains_key(&dir) || self.column_pending.contains_key(&dir) {
+        if self.column_cache.contains_key(&dir) {
             return;
         }
-        self.column_pending.insert(dir.clone(), false);
+        let Some(generation) = self.column_reads.start(&dir) else { return };
         if self.column_cache.len() > 48 {
             self.column_cache.clear();
         }
@@ -1844,16 +1778,13 @@ impl FolderView {
             v.sort_by(|a, b| spec.compare(a, b));
             v
         });
-        let listed_with = self.column_spec.clone();
         cx.spawn(async move |this, cx| {
             let v = work.await;
             let _ = this.update(cx, |t, cx| {
-                let stale = t.column_pending.remove(&dir).unwrap_or(true);
-                // The next frame will ask again if the folder or its display settings changed during the read.
-                if !stale && t.column_spec == listed_with {
+                if t.column_reads.finish(&dir, generation) {
                     t.column_cache.insert(dir, Arc::new(v));
+                    cx.notify();
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -1892,6 +1823,7 @@ impl FolderView {
                     .min_w_0()
                     .h(px(24.))
                     .ml(px(-RENAME_INSET))
+                    .mr(px(-(RENAME_INSET + 2.)))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -2003,7 +1935,6 @@ impl FolderView {
             self.col_root = Some(dirs.first().unwrap_or(c).clone());
         }
         let next_dir = self.cursor_entry().filter(|&ei| self.entries[ei as usize].is_dir()).and_then(|ei| self.path_of(ei));
-        self.column_watchers.retain(|dir, _| dirs.contains(dir) || next_dir.as_ref() == Some(dir));
         for (d, _) in &ancestors {
             self.ensure_column(d.clone(), cx);
         }
@@ -2147,6 +2078,7 @@ impl FolderView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         // (a customised folder's icon may have changed without its time or attributes: ask for those again)
         crate::image_cache::refresh_folder_icons();
+        self.invalidate_columns();
         // F5 measures folder sizes afresh (deep changes don't move a folder's own date)
         if let Some(p) = self.location().path() {
             rf_win::foldersize::shared_cache().invalidate(p);
@@ -2312,8 +2244,6 @@ impl FolderView {
     fn load(&mut self, cx: &mut Context<Self>) {
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
-        self.invalidate_columns();
-        self.column_watchers.retain(|_, watch| watch.is_none());
         // the letters typed to select an item belong to the folder that goes: kept for their 900 ms, "s" (Enter) "d" looked for "sd" in
         // the new folder and found nothing, so keyboard users going down three folders by first letters lost a key at each step
         // (issue 1753)
@@ -2373,7 +2303,7 @@ impl FolderView {
 
     /// A transfer or a deletion is over. Read again when it changed what is shown here and no notice of that can be relied on: the folder is on a
     /// network drive or in a WSL distribution, or its watcher could not be started. (FTP is left out: what goes there reads the
-    /// server again itself.) Invalidate cached side columns too, including any still being read.
+    /// server again itself.) The side columns of the columns layout have no watcher at all.
     pub(crate) fn reread_touched(&mut self, touched: &rf_core::touched::Touched, cx: &mut Context<Self>) {
         // Results from many folders (search, a tag, a library) have no watcher and are never read again: a file deleted or moved away
         // from them stayed listed until F5, and a second delete said "The system cannot find the file" (issues 1756, 1722). The items
@@ -2393,11 +2323,6 @@ impl FolderView {
                 self.folder_size(d, cx);
             }
             cx.notify();
-        }
-        for (dir, stale) in &mut self.column_pending {
-            if touched.changed(dir).is_some() {
-                *stale = true;
-            }
         }
         let columns = self.column_cache.len();
         self.column_cache.retain(|dir, _| touched.changed(dir).is_none());
@@ -3049,6 +2974,8 @@ impl FolderView {
                 .ok();
         } else {
         let spec = (self.filter.clone(), self.sort, self.group, self.sort_then);
+        // a folder another launch handed over is being read already, since its line arrived (launch_prefetch)
+        let ahead = if soft { None } else { crate::launch_prefetch::take(&path) };
         std::thread::Builder::new()
             .name("rf-list".into())
             .spawn(move || {
@@ -3072,11 +2999,17 @@ impl FolderView {
                                 None => format!("{e:#}"),
                             }),
                     },
-                    None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
-                        all.extend(b.iter().cloned());
-                        let _ = tx2.unbounded_send(Msg::Batch(b));
-                    })
-                    .map_err(|e| e.to_string()),
+                    None => match ahead {
+                        Some((rx, ahead_cancel)) => crate::launch_prefetch::relay(rx, ahead_cancel, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                            all.extend(b.iter().cloned());
+                            let _ = tx2.unbounded_send(Msg::Batch(b));
+                        }),
+                        None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                            all.extend(b.iter().cloned());
+                            let _ = tx2.unbounded_send(Msg::Batch(b));
+                        })
+                        .map_err(|e| e.to_string()),
+                    },
                 };
                 // (a sort by tag or path is made from ranks the view makes after the listing: a by-name view
                 // made here would be thrown away)
@@ -5258,11 +5191,13 @@ impl FolderView {
                 .children(list_check)
                 .child(div().size(icon_box).flex_shrink_0().relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
                 .child(
-                // the box grows to the left (border + padding) so the text keeps its place
+                // the box grows both ways, by its border and padding, so the text keeps the name's place and the name's width
+                // (grown only to the left, it was 5 px too narrow and the box scrolled a name that still fitted: issue 1778)
                 div()
                     .flex_1()
                     .h(px(24.))
                     .ml(px(-RENAME_INSET))
+                    .mr(px(-(RENAME_INSET + 2.)))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -8115,6 +8050,7 @@ impl FolderView {
                     // (as tall as the row at the tightest size)
                     .h(row_h.min(px(24.)))
                     .ml(px(-RENAME_INSET))
+                    .mr(px(-(RENAME_INSET + 2.)))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -9773,6 +9709,28 @@ fn marquee_scroll_speed(over: f32) -> f32 {
     (over.abs() * 12.).clamp(240., 3000.) * over.signum()
 }
 
+#[derive(Default)]
+struct ColumnReads {
+    pending: HashSet<PathBuf>,
+    generation: u64,
+}
+
+impl ColumnReads {
+    fn start(&mut self, dir: &Path) -> Option<u64> {
+        self.pending.insert(dir.to_path_buf()).then_some(self.generation)
+    }
+
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending.clear();
+    }
+
+    fn finish(&mut self, dir: &Path, generation: u64) -> bool {
+        // A read started before F5 must neither fill the cache nor remove a newer read of the same folder.
+        generation == self.generation && self.pending.remove(dir)
+    }
+}
+
 const COL_W: Pixels = px(250.);
 /// The most columns left of the list's own.
 const COL_ANCESTORS_MOST: usize = 6;
@@ -10021,8 +9979,10 @@ fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> impl I
         .when(!sub.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).child(sub)))
 }
 
-/// Inline rename: how far the edit box reaches left of the name (its border plus padding), so
-/// the text inside starts exactly where the name was drawn.
+/// Inline rename: how far the edit box reaches left and right of the name (its border plus
+/// padding), so the text inside starts exactly where the name was drawn and has the same width to
+/// be read in. The two pixels beyond it on the right are the caret's: a box exactly as wide as the
+/// name still scrolled it, to keep the caret in view (issue 1778).
 const RENAME_INSET: f32 = 5.;
 /// How far the rename field is lifted: the kit's text field draws its line 2 px lower than the row draws the same name, so the
 /// name jumped down when F2 opened the box (issue 1146). Measured in Details (rows of 22 to 52 px), List and Columns.
@@ -10146,9 +10106,6 @@ pub(crate) fn open_in_background_sorted(path: PathBuf, key: SortKey, ascending: 
 
 impl Render for FolderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.view_mode != ViewMode::Columns {
-            self.column_watchers.clear();
-        }
         // an unfinished download's progress on its icon moves on: drawn again in a moment while one is shown
         if self.parts_shown.replace(false) && !self.part_tick {
             self.part_tick = true;
@@ -10931,6 +10888,42 @@ mod column_tests {
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn refresh_discards_a_side_column_read_from_before_an_external_rename() {
+        let dir = std::env::temp_dir().join(format!("rf-column-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let old = dir.join("培训");
+        let new = dir.join("公众号推文");
+        let child = "20261209 思考深度和上下文怎么选";
+        let names = |path: &Path| {
+            let mut names = Vec::new();
+            rf_win::list_dir(path, 4096, &|| false, &mut |batch| {
+                names.extend(batch.into_iter().map(|e| e.name.to_string()));
+            }).unwrap();
+            names
+        };
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(&old).unwrap();
+        let mut reads = super::ColumnReads::default();
+        let before = reads.start(&dir).unwrap();
+        let stale = names(&dir);
+        std::fs::rename(&old, &new).unwrap();
+        std::fs::create_dir(new.join(child)).unwrap();
+
+        // F5 while the old result is still on its way to the UI.
+        reads.invalidate();
+        let after = reads.start(&dir).unwrap();
+        assert_eq!(stale, ["培训"]);
+        assert!(!reads.finish(&dir, before));
+        assert!(reads.start(&dir).is_none(), "the new read is still pending");
+        assert!(reads.finish(&dir, after));
+        assert_eq!(names(&dir), ["公众号推文"]);
+        assert_eq!(names(&new), [child]);
+        std::fs::remove_dir(new.join(child)).unwrap();
+        std::fs::remove_dir(new).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
