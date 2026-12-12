@@ -606,6 +606,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Sağ tık menüsünde Sıkıştır'a tıklamak seçilenleri bu biçimde hemen sıkıştırır; diğer seçenekler üzerine gelince açılır", "A click on Compress in the right-click menu compresses the selection in this format at once; the other ways open when you hover over it"),
     ("Dosya yöneticisinin pencerelerindeki yazıların boyutu", "The size of the text in the file manager's windows"),
     ("Çalışmayan sabit uygulamalar solda", "Pinned apps that aren't running on the left"),
+    ("Yılbaşı süsleri", "New Year's decorations"),
+    ("10 Aralık ile 7 Ocak arasında Dock'un adalarının üstünde kar, arama kutularında buzlanma olur. Hareket etmez, ek bir yük getirmez.", "From 10 December to 7 January, snow rests on the Dock's islands and frost on the search fields. Nothing moves, so it costs nothing."),
     ("Uygulamalar solda", "Apps on the left"),
     ("Alttaki Dock'ta uygulamalar ekranın ortası yerine Başlat ve aramanın hemen yanında durur, Windows 10'daki gibi. Dock sağ kenardayken etkisi yoktur.", "On a Dock at the bottom, the apps sit right next to Start and search instead of in the middle of the screen, as on Windows 10. No effect while the Dock is on the right edge."),
     ("Sabitlenmiş ama açık olmayan uygulamalar sol adada başlatıcı olarak durur; ortadaki adada yalnızca çalışan uygulamalar olur.", "Pinned apps that aren't open stand in the left island as launchers; the middle island holds only the running apps."),

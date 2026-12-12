@@ -3121,6 +3121,14 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         ),
     )));
     v.push((ag(AppearanceGroup::Window), card(p, L::PanelBottom, t!("Durum çubuğunu göster"), None, sw("statusbar", p, s.show_statusbar, |s, v| s.show_statusbar = v))));
+    // the New Year's decorations (seasonal.rs): on by default, drawn only between 10 December and 7 January
+    v.push((ag(AppearanceGroup::Window), card(
+        p,
+        L::Snowflake,
+        t!("Yılbaşı süsleri"),
+        Some(t!("10 Aralık ile 7 Ocak arasında Dock'un adalarının üstünde kar, arama kutularında buzlanma olur. Hareket etmez, ek bir yük getirmez.")),
+        sw("seasonal-decor", p, s.seasonal_decor, |s, v| s.seasonal_decor = v),
+    )));
     v.push((ag(AppearanceGroup::Window), card(
         p,
         L::Clock,
