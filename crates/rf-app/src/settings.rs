@@ -1152,8 +1152,9 @@ pub struct Settings {
     /// the current font size is too large". It sets the windows' base size, which the texts are measured in.
     #[serde(skip_serializing_if = "is_hundred")]
     pub text_percent: u16,
-    /// The New Year's decorations: snow on the Dock's islands and frost on the search fields, from 10 December to 7 January only
-    /// (`seasonal.rs`; on: outside those days it changes nothing, and a seasonal touch nobody turns on is a touch nobody sees).
+    /// The season's decorations (the New Year's: snow on the Dock's islands, ice on the search fields), drawn only while the season an
+    /// update turned on holds (`seasonal::SEASON`). On: outside a season it changes nothing, and a seasonal touch nobody turns on is a
+    /// touch nobody sees. Settings > General > Seasonal.
     pub seasonal_decor: bool,
     pub show_toolbar: bool,
     pub show_statusbar: bool,

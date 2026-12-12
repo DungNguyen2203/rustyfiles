@@ -5,25 +5,40 @@
 //! sit on, so no frame is asked for and no timer runs. A view that grows (the middle island under the pointer) redraws its snow with
 //! the same pattern, anchored at the island's centre, so the snow does not crawl while the island widens.
 //!
-//! WHEN. Settings > Appearance > "New Year's decorations" (`seasonal_decor`, on), and only between 10 December and 7 January
-//! ([`in_season`]): outside those days the switch changes nothing, so the decorations come back by themselves next winter.
+//! WHEN. Settings > General > Seasonal > "New Year's decorations" (`seasonal_decor`, on), and only while [`SEASON`] holds today. The season
+//! is a flag in the code (the owner: "a flag, so that we can turn it on with an update"): an update sets it for the next season, and its
+//! last day ends it by itself in a copy that is never updated.
 
 use gpui_kit::*;
 
 use crate::settings::Settings;
 
-/// Whether the decorations are drawn now: the switch is on and today is in the season.
-pub fn on(cx: &App) -> bool {
-    cx.try_global::<Settings>().is_some_and(|s| s.seasonal_decor) && {
-        use chrono::Datelike;
-        let today = chrono::Local::now().date_naive();
-        in_season(today.month(), today.day())
+/// A season of decorations: its first and its last day (year, month, day), both included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Season {
+    pub first: (i32, u32, u32),
+    pub last: (i32, u32, u32),
+}
+
+impl Season {
+    /// Whether `date` is one of the season's days.
+    pub fn holds(&self, date: chrono::NaiveDate) -> bool {
+        let day = |(y, m, d): (i32, u32, u32)| chrono::NaiveDate::from_ymd_opt(y, m, d);
+        matches!((day(self.first), day(self.last)), (Some(a), Some(b)) if a <= date && date <= b)
     }
 }
 
-/// 10 December to 7 January, both included.
-pub fn in_season(month: u32, day: u32) -> bool {
-    (month == 12 && day >= 10) || (month == 1 && day <= 7)
+/// THE FLAG: the season an update turned on, or `None`. Set it for the next one in the update that should bring it.
+pub const SEASON: Option<Season> = Some(Season { first: (2026, 12, 10), last: (2027, 1, 7) });
+
+/// The season that holds today, if any.
+pub fn season_now() -> Option<Season> {
+    SEASON.filter(|s| s.holds(chrono::Local::now().date_naive()))
+}
+
+/// Whether the decorations are drawn now: the switch is on and a season holds today.
+pub fn on(cx: &App) -> bool {
+    cx.try_global::<Settings>().is_some_and(|s| s.seasonal_decor) && season_now().is_some()
 }
 
 // ------------------------------------------------------------------------------------------------ snow on the Dock
@@ -150,35 +165,51 @@ fn stroke(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
     b.build().ok()
 }
 
-// ------------------------------------------------------------------------------------------------ frost on the search fields
+// ------------------------------------------------------------------------------------------------ ice on the search fields
 
-/// Frost over a search field: a cold sheen from the left and the right end and a few ice crystals in those corners. Put it as a child
-/// of the field (which must be `relative()`); it takes no clicks. `radius`: the field's corner radius, logical px.
+/// Ice over a search field (the owner: "cracked, like real ice"): a pale icy sheet from each end, cracks that branch in from the ends
+/// (each a light line with a darker one beside it, so it reads as a fault in the ice and not as a scratch on the glass), and a few
+/// crystals. Put it as a child of the field (which must be `relative()`); it takes no clicks. `radius`: the field's corner radius.
 pub fn frost(radius: f32, dark: bool) -> AnyElement {
-    let sheen = |angle: f32| {
-        let c = if dark { hsla(200. / 360., 0.45, 0.88, 0.16) } else { hsla(200. / 360., 0.60, 0.97, 0.75) };
-        div().absolute().inset_0().rounded(px(radius)).bg(linear_gradient(angle, linear_color_stop(c, 0.0), linear_color_stop(c.opacity(0.0), 0.32)))
+    let ice = if dark { hsla(198. / 360., 0.45, 0.86, 0.20) } else { hsla(200. / 360., 0.55, 0.96, 0.80) };
+    let sheet = |angle: f32| div().absolute().inset_0().rounded(px(radius)).bg(linear_gradient(angle, linear_color_stop(ice, 0.0), linear_color_stop(ice.opacity(0.0), 0.38)));
+    let (light, shade) = if dark {
+        (hsla(195. / 360., 0.50, 0.94, 0.55), hsla(210. / 360., 0.40, 0.08, 0.55))
+    } else {
+        (hsla(0., 0., 1., 0.95), hsla(208. / 360., 0.35, 0.48, 0.42))
     };
-    let crystal_colour = if dark { hsla(195. / 360., 0.55, 0.92, 0.42) } else { hsla(205. / 360., 0.45, 0.62, 0.45) };
     div()
         .absolute()
         .inset_0()
-        // from the left end and from the right end, as frost grows in from the frame of a cold window
-        .child(sheen(90.))
-        .child(sheen(270.))
+        .child(sheet(90.))
+        .child(sheet(270.))
         .child(
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
                     let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
                     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                    for (line, from_right) in cracks(w, h) {
+                        let at = |q: &(f32, f32), dy: f32| {
+                            let x = if from_right { w - q.0 * h } else { q.0 * h };
+                            point(px(ox + x), px(oy + q.1 * h + dy))
+                        };
+                        let shadow: Vec<Point<Pixels>> = line.iter().map(|q| at(q, 0.7)).collect();
+                        let crack: Vec<Point<Pixels>> = line.iter().map(|q| at(q, 0.0)).collect();
+                        if let Some(path) = stroke(&shadow, 0.7) {
+                            window.paint_path(path, shade);
+                        }
+                        if let Some(path) = stroke(&crack, 0.8) {
+                            window.paint_path(path, light);
+                        }
+                    }
                     for &(fx, fy, size) in crystal_spots(w, h) {
                         let (cx_, cy_) = (ox + fx * w, oy + fy * h);
                         for k in 0..3 {
                             let a = (k as f32 * 60.0 + 15.0).to_radians();
                             let (dx, dy) = (a.cos() * size, a.sin() * size);
-                            if let Some(path) = stroke(&[point(px(cx_ - dx), px(cy_ - dy)), point(px(cx_ + dx), px(cy_ + dy))], 0.8) {
-                                window.paint_path(path, crystal_colour);
+                            if let Some(path) = stroke(&[point(px(cx_ - dx), px(cy_ - dy)), point(px(cx_ + dx), px(cy_ + dy))], 0.7) {
+                                window.paint_path(path, light);
                             }
                         }
                     }
@@ -190,27 +221,57 @@ pub fn frost(radius: f32, dark: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// The crystals' places (fractions of the field's width and height) and their arms' length (px): near the two ends, where the frost is,
+/// The cracks: lines in units of the field's height (x measured from the end it grows from, y from the top), and whether that end is
+/// the right one. Measured in the height so a wider field keeps the same ice at its ends; a short field (a round search button) gets
+/// the left cluster alone, a little smaller.
+fn cracks(w: f32, h: f32) -> Vec<(&'static [(f32, f32)], bool)> {
+    const LEFT: [&[(f32, f32)]; 4] = [
+        &[(0.32, 0.62), (0.70, 0.55), (1.18, 0.66), (1.72, 0.57), (2.30, 0.69), (2.85, 0.63)],
+        &[(0.70, 0.55), (0.90, 0.38), (1.16, 0.26)],
+        &[(1.18, 0.66), (1.36, 0.43), (1.60, 0.33), (1.86, 0.24)],
+        &[(1.72, 0.57), (1.98, 0.78), (2.22, 0.86)],
+    ];
+    const RIGHT: [&[(f32, f32)]; 3] = [
+        &[(0.34, 0.40), (0.82, 0.48), (1.36, 0.37), (1.94, 0.46), (2.48, 0.39)],
+        &[(0.82, 0.48), (1.02, 0.68), (1.28, 0.79)],
+        &[(1.36, 0.37), (1.58, 0.23)],
+    ];
+    const BUTTON: [&[(f32, f32)]; 2] = [&[(0.22, 0.58), (0.45, 0.50), (0.70, 0.60), (0.86, 0.52)], &[(0.45, 0.50), (0.58, 0.32)]];
+    if h <= 0.0 {
+        return Vec::new();
+    }
+    if w < 3.2 * h {
+        return BUTTON.iter().map(|l| (*l, false)).collect();
+    }
+    // (the two clusters never meet: on a field shorter than both, the right one goes)
+    let right = w > 6.4 * h;
+    LEFT.iter().map(|l| (*l, false)).chain(RIGHT.iter().filter(|_| right).map(|l| (*l, true))).collect()
+}
+
+/// The crystals' places (fractions of the field's width and height) and their arms' length (px): near the two ends, where the ice is,
 /// and fewer on a short field.
 fn crystal_spots(w: f32, h: f32) -> &'static [(f32, f32, f32)] {
-    const WIDE: [(f32, f32, f32); 5] = [(0.045, 0.30, 2.6), (0.085, 0.70, 1.9), (0.955, 0.32, 2.4), (0.915, 0.72, 2.0), (0.875, 0.38, 1.5)];
-    const SHORT: [(f32, f32, f32); 2] = [(0.10, 0.32, 2.0), (0.90, 0.68, 2.0)];
+    const WIDE: [(f32, f32, f32); 3] = [(0.05, 0.28, 2.2), (0.955, 0.70, 2.0), (0.90, 0.26, 1.5)];
+    const SHORT: [(f32, f32, f32); 1] = [(0.82, 0.30, 1.6)];
     if w < 60.0 || h < 16.0 { &SHORT } else { &WIDE }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{in_season, snow_outline};
+    use super::{Season, snow_outline};
 
     #[test]
-    fn the_season_runs_from_the_tenth_of_december_to_the_seventh_of_january() {
-        assert!(!in_season(12, 9));
-        assert!(in_season(12, 10));
-        assert!(in_season(12, 31));
-        assert!(in_season(1, 1));
-        assert!(in_season(1, 7));
-        assert!(!in_season(1, 8));
-        assert!(!in_season(7, 15));
+    fn a_season_holds_from_its_first_day_to_its_last() {
+        let s = Season { first: (2026, 12, 10), last: (2027, 1, 7) };
+        let d = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        assert!(!s.holds(d(2026, 12, 9)));
+        assert!(s.holds(d(2026, 12, 10)));
+        assert!(s.holds(d(2026, 12, 31)));
+        assert!(s.holds(d(2027, 1, 7)));
+        assert!(!s.holds(d(2027, 1, 8)));
+        // a copy that is never updated: next winter stays plain until an update sets the next season
+        assert!(!s.holds(d(2027, 12, 20)));
+        assert!(!Season { first: (2026, 2, 30), last: (2027, 1, 7) }.holds(d(2026, 12, 20)), "a day that does not exist holds nothing");
     }
 
     #[test]
