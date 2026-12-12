@@ -427,6 +427,7 @@ pub(super) fn refresh(cx: &mut App) {
                         hide_immediately(entry, inp);
                         continue;
                     }
+                    log::debug!("dock: backdrop of dock {}: wanted {} want {want} progress {:.2} behind {:#x}", inp.mon.0, inp.wanted, entry.progress, inp.behind_hwnd);
                     advance_mon(entry, Some(inp), want, animations_on, now, &mut tone_refresh);
                 }
             }
