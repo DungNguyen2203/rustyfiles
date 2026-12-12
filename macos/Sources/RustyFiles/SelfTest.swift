@@ -349,7 +349,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { finish(root) } } } } } }
+                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { finish(root) } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -613,6 +613,54 @@ enum SelfTest {
                       "a right-click beside a name opens the folder's menu")
                 check(!menu(atX: col.minX + 40).contains(String(localized: "Disk usage")),
                       "a right-click on a name opens the item's menu")
+                wc.close()
+                done()
+            }
+        }
+    }
+
+    /// 18. a picture replaced in place (Finder's Replace) shows its new thumbnail in Tiles
+    /// without leaving the folder (issue 1976): the cache was keyed by path alone.
+    private static func replacedPicture(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("replaced-picture")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("proof.png")
+        func png(_ color: NSColor, side: Int) -> Data {
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            color.setFill()
+            NSRect(x: 0, y: 0, width: side, height: side).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            return rep.representation(using: .png, properties: [:])!
+        }
+        try? png(.red, side: 64).write(to: file)
+        let wc = AppDelegate.shared.openWindow(at: dir)
+        // with one layout everywhere Tiles become the default view: put the setting back after
+        let d = UserDefaults.standard, was = d.object(forKey: "viewMode")
+        wc.list.setViewMode(.tiles)
+        if let was { d.set(was, forKey: "viewMode") } else { d.removeObject(forKey: "viewMode") }
+        @MainActor func blueness() -> CGFloat? {
+            guard let item = wc.list.tiles.item(at: IndexPath(item: 0, section: 0)) as? TileItem, item.tile.isThumbnail,
+                  let cg = item.tile.picture.image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+            let c = NSBitmapImageRep(cgImage: cg).colorAt(x: cg.width / 2, y: cg.height / 2)?.usingColorSpace(.deviceRGB)
+            return c.map { $0.blueComponent - $0.redComponent }
+        }
+        func waitUntil(_ ready: @escaping () -> Bool, then next: @escaping (Bool) -> Void) {
+            let deadline = Date().addingTimeInterval(6)
+            func poll() {
+                if ready() { return next(true) }
+                if Date() >= deadline { return next(false) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { MainActor.assumeIsolated { poll() } }
+            }
+            poll()
+        }
+        waitUntil({ (blueness() ?? 0) < -0.5 }) { red in
+            check(red, "Tiles show a picture's thumbnail")
+            try? png(.blue, side: 96).write(to: file, options: .atomic)
+            waitUntil({ (blueness() ?? 0) > 0.5 }) { blue in
+                check(blue, "a picture replaced in place shows its new thumbnail (issue 1976)")
                 wc.close()
                 done()
             }

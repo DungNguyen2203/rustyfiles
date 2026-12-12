@@ -2798,7 +2798,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         tile.isSelected = item.isSelected
         tile.detailTip = AppSettings.hoverDetails ? { [weak self] in self?.hoverDetails(row: row) } : nil
         tile.onStripedLine = { [weak self, weak item] in item.map { self?.onStripedLine($0) ?? false } ?? false }
-        if AppSettings.showThumbnails, let thumb = ThumbnailCache.shared.cached(path) {
+        let thumbKey = ThumbnailCache.key(path, size: entry.size, modifiedMs: entry.modifiedMs)
+        item.thumbKey = thumbKey
+        if AppSettings.showThumbnails, let thumb = ThumbnailCache.shared.cached(thumbKey) {
             tile.picture.image = thumb
             tile.isThumbnail = true
         } else {
@@ -2806,8 +2808,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             tile.isThumbnail = false
             if !entry.isDir && AppSettings.showThumbnails && archive == nil {
                 let scale = collectionView.window?.backingScaleFactor ?? 2
-                ThumbnailCache.shared.request(path, scale: scale) { [weak item] image in
-                    guard let item, item.path == path else { return }
+                ThumbnailCache.shared.request(path, key: thumbKey, scale: scale) { [weak item] image in
+                    guard let item, item.thumbKey == thumbKey else { return }
                     item.tile.picture.image = image
                     item.tile.isThumbnail = true
                 }
