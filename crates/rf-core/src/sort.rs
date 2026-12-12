@@ -434,6 +434,12 @@ fn is_turkish_word(w: &str) -> bool {
     w.chars().any(|c| matches!(c, 'ç' | 'ğ' | 'ı' | 'ö' | 'ş' | 'ü' | 'Ç' | 'Ğ' | 'İ' | 'Ö' | 'Ş' | 'Ü'))
 }
 
+// Keep English suffixes lowercase without turning O'Brien into O'brien (issue 1919).
+fn is_apostrophe_suffix(rest: &str) -> bool {
+    let suffix = rest.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
+    ["s", "t", "d", "m", "re", "ve", "ll"].iter().any(|ending| suffix.eq_ignore_ascii_case(ending))
+}
+
 /// Applies `f(word, turkish_rules)` to each word, keeping the separators as they are.
 fn map_words(s: &str, turkish: bool, join_apostrophes: bool, f: impl Fn(&str, bool) -> String) -> String {
     let mut out = String::with_capacity(s.len());
@@ -444,11 +450,10 @@ fn map_words(s: &str, turkish: bool, join_apostrophes: bool, f: impl Fn(&str, bo
             word.clear();
         }
     };
-    let mut chars = s.chars().peekable();
+    let mut chars = s.chars();
     while let Some(c) = chars.next() {
-        // A possessive or contraction stays one word in title case (issue 1919).
         let inside_word = join_apostrophes && matches!(c, '\'' | '’') && !word.is_empty()
-            && chars.peek().is_some_and(|next| next.is_alphanumeric());
+            && is_apostrophe_suffix(chars.as_str());
         if c.is_alphanumeric() || inside_word {
             word.push(c);
         } else {
