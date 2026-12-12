@@ -541,7 +541,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     /// One pane's list: what it asks for is done in its pane, which first takes the keyboard.
     private func wireList(_ l: FileListController, right: Bool) {
-        func pane(_ f: @escaping (BrowserWindowController) -> Void) -> () -> Void {
+        // A closure holding only a weak window, not a nested func: a nested func that names
+        // self keeps the window alive in every closure that calls it, so a closed window and
+        // all its views stayed in memory (issue 1791).
+        let pane: (@escaping (BrowserWindowController) -> Void) -> () -> Void = { [weak self] f in
             { [weak self] in
                 guard let self else { return }
                 self.focusPane(right: right)
@@ -567,8 +570,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             self.navBar.omnibar.begin(filterWith: text)
         }
         l.onColumnsBack = pane { $0.goUp(nil, alwaysSelecting: true) }
-        l.shelfPane.onTransfer = { [weak self] kind, urls in
-            guard let self, let dest = l.url, dest.isFileURL, !urls.isEmpty else { return }
+        l.shelfPane.onTransfer = { [weak self, weak l] kind, urls in
+            guard let self, let dest = l?.url, dest.isFileURL, !urls.isEmpty else { return }
             Transfer(kind, urls, into: dest).start(window: self.window) { _ in
                 // moved items have left their places: the shelf is done with them
                 if kind == .move { ShelfStore.clear() }
@@ -583,8 +586,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             guard let self, let t = right ? self.tabs[self.active].right : self.tabs[self.active] else { return false }
             return back ? !t.back.isEmpty : !t.forward.isEmpty
         }
-        l.onChange = { [weak self] in
-            guard let self, self.list === l else { return }
+        l.onChange = { [weak self, weak l] in
+            guard let self, let l, self.list === l else { return }
             self.updateChrome()
         }
         l.onError = { [weak self] text in self?.showError(text) }
