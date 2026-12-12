@@ -2406,6 +2406,16 @@ fn file_stamp() -> Option<SystemTime> {
 /// Undoes everything the dock did and ends the process: the glass is taken off every island (the capture exclusion goes with it), the
 /// windows are closed, the toolbar band is given back, then the app quits. Safe to call twice. Never saves the settings: this process
 /// only ever reads them.
+/// A `restart` message ended the host: `lib.rs` starts it again once the application loop has returned ([`restart_requested`]).
+static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The host's least age before it ends for a restart: the guard's `FAST_CRASH_MS` (3 s) and a second to spare.
+const RESTART_NOT_BEFORE_MS: u64 = 4_000;
+
+/// Whether this host ended for a `restart` message.
+pub fn restart_requested() -> bool {
+    RESTART.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn shutdown(cx: &mut App) {
     if !cx.has_global::<Host>() {
         return;
@@ -2698,6 +2708,19 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
                     continue;
                 }
                 match control::parse_command(&line) {
+                    Command::Restart => {
+                        // The guard counts a host that ends within its first 3 s as a crash, even for a restart (`FAST_CRASH_MS`):
+                        // a restart asked for that early waits until the host is older than that.
+                        let age = rf_win::process_age_ms();
+                        if age < RESTART_NOT_BEFORE_MS {
+                            cx.background_executor().timer(Duration::from_millis(RESTART_NOT_BEFORE_MS - age)).await;
+                        }
+                        crate::shell::exits::log_exit(crate::shell::exits::Exit::RestartMessage, "");
+                        RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
+                        crate::shell::taskbar_hide::release_autohide_now();
+                        cx.update(shutdown);
+                        break;
+                    }
                     Command::Stop => {
                         crate::shell::exits::log_exit(crate::shell::exits::Exit::StopMessage, "");
                         crate::shell::taskbar_hide::release_autohide_now();
