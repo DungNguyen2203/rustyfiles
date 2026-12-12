@@ -349,7 +349,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { finish(root) } } } } }
+                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { finish(root) } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -587,6 +587,34 @@ enum SelfTest {
                     check(w.left == nil && w.right == nil, "a closed window's two panes go from memory")
                     done()
                 }
+            }
+        }
+    }
+
+    /// 17. a right-click in the Name column past the end of a name opens the folder's menu, as
+    /// on empty space; on the name itself, the item's menu.
+    private static func besideName(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("beside-name")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: dir.appendingPathComponent("a.txt").path, contents: Data("a".utf8))
+        let wc = AppDelegate.shared.openWindow(at: dir)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            MainActor.assumeIsolated {
+                let t = wc.list.table
+                @MainActor func menu(atX x: CGFloat) -> [String] {
+                    let row = t.rect(ofRow: 0)
+                    let p = t.convert(NSPoint(x: x, y: row.midY), to: nil)
+                    guard let e = NSEvent.mouseEvent(with: .rightMouseDown, location: p, modifierFlags: [], timestamp: 0, windowNumber: wc.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return [] }
+                    return t.menu(for: e)?.items.map(\.title) ?? []
+                }
+                let name = t.tableColumns.firstIndex { $0.identifier.rawValue == ListColumn.name.rawValue } ?? 0
+                let col = t.rect(ofColumn: name)
+                check(t.numberOfRows == 1 && menu(atX: col.maxX - 10).contains(String(localized: "Disk usage")),
+                      "a right-click beside a name opens the folder's menu")
+                check(!menu(atX: col.minX + 40).contains(String(localized: "Disk usage")),
+                      "a right-click on a name opens the item's menu")
+                wc.close()
+                done()
             }
         }
     }

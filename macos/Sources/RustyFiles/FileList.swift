@@ -687,18 +687,33 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
 
     /// Right button on an item: a drag with it asks Move / Copy / Alias on the drop (RightDrag).
     override func rightMouseDown(with event: NSEvent) {
-        let r = row(at: convert(event.locationInWindow, from: nil))
-        guard r >= 0, let list, list.archiveIsNil else { return super.rightMouseDown(with: event) }
+        let p = convert(event.locationInWindow, from: nil)
+        let r = row(at: p)
+        guard r >= 0, !isBesideName(p, row: r), let list, list.archiveIsNil else { return super.rightMouseDown(with: event) }
         if !selectedRowIndexes.contains(r) { selectRowIndexes([r], byExtendingSelection: false) }
         if RightDrag.track(event, in: self, urls: { list.selectedURLs }) { return }
         super.rightMouseDown(with: event)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        let r = row(at: convert(event.locationInWindow, from: nil))
+        let p = convert(event.locationInWindow, from: nil)
+        var r = row(at: p)
+        if r >= 0 && isBesideName(p, row: r) { r = -1 }
         if r >= 0 && !selectedRowIndexes.contains(r) { selectRowIndexes([r], byExtendingSelection: false) }
         if r < 0 { deselectAll(nil) }
         return list?.contextMenu()
+    }
+
+    /// A point in the Name column well past the end of the item's name. The Name column takes
+    /// the list's free width, so in a full folder the only empty space left to right-click
+    /// for the folder's own menu (New, Disk usage…) is there, as on Windows (issue 239).
+    private func isBesideName(_ p: NSPoint, row r: Int) -> Bool {
+        let c = column(at: p)
+        guard c >= 0, tableColumns[c].identifier.rawValue == ListColumn.name.rawValue,
+              let cell = view(atColumn: c, row: r, makeIfNecessary: false) as? NameCellView,
+              let text = cell.textField else { return false }
+        let end = text.frame.minX + min(text.attributedStringValue.size().width, text.frame.width)
+        return cell.convert(p, from: self).x > end + 24
     }
 
     // macOS's Services and Quick Actions (the Windows app's "Show more options") work on the
