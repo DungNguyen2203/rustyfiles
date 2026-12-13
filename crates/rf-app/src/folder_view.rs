@@ -1820,6 +1820,7 @@ impl FolderView {
                     .min_w_0()
                     .h(px(24.))
                     .ml(px(-RENAME_INSET))
+                    .mr(px(-(RENAME_INSET + 2.)))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -2033,6 +2034,10 @@ impl FolderView {
     pub(crate) fn reload_bin(&mut self, cx: &mut Context<Self>) {
         if let (Location::RecycleBin, Some(rv)) = (self.location(), self.recycle.clone()) {
             rv.update(cx, |r, cx| r.reload(cx));
+        }
+        // (the disk analysis measures again: issue 2172)
+        if let (Location::DiskUsage(_), Some(dv)) = (self.location(), self.disk_usage.clone()) {
+            dv.update(cx, |d, cx| d.rescan(cx));
         }
     }
 
@@ -2970,6 +2975,8 @@ impl FolderView {
                 .ok();
         } else {
         let spec = (self.filter.clone(), self.sort, self.group, self.sort_then);
+        // a folder another launch handed over is being read already, since its line arrived (launch_prefetch)
+        let ahead = if soft { None } else { crate::launch_prefetch::take(&path) };
         std::thread::Builder::new()
             .name("rf-list".into())
             .spawn(move || {
@@ -2993,11 +3000,17 @@ impl FolderView {
                                 None => format!("{e:#}"),
                             }),
                     },
-                    None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
-                        all.extend(b.iter().cloned());
-                        let _ = tx2.unbounded_send(Msg::Batch(b));
-                    })
-                    .map_err(|e| e.to_string()),
+                    None => match ahead {
+                        Some((rx, ahead_cancel)) => crate::launch_prefetch::relay(rx, ahead_cancel, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                            all.extend(b.iter().cloned());
+                            let _ = tx2.unbounded_send(Msg::Batch(b));
+                        }),
+                        None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                            all.extend(b.iter().cloned());
+                            let _ = tx2.unbounded_send(Msg::Batch(b));
+                        })
+                        .map_err(|e| e.to_string()),
+                    },
                 };
                 // (a sort by tag or path is made from ranks the view makes after the listing: a by-name view
                 // made here would be thrown away)
@@ -5179,11 +5192,13 @@ impl FolderView {
                 .children(list_check)
                 .child(div().size(icon_box).flex_shrink_0().relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
                 .child(
-                // the box grows to the left (border + padding) so the text keeps its place
+                // the box grows both ways, by its border and padding, so the text keeps the name's place and the name's width
+                // (grown only to the left, it was 5 px too narrow and the box scrolled a name that still fitted: issue 1778)
                 div()
                     .flex_1()
                     .h(px(24.))
                     .ml(px(-RENAME_INSET))
+                    .mr(px(-(RENAME_INSET + 2.)))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -8036,6 +8051,7 @@ impl FolderView {
                     // (as tall as the row at the tightest size)
                     .h(row_h.min(px(24.)))
                     .ml(px(-RENAME_INSET))
+                    .mr(px(-(RENAME_INSET + 2.)))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -8554,6 +8570,10 @@ impl FolderView {
                                 let me = me.clone();
                                 window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
                                     if phase != DispatchPhase::Capture || !ev.modifiers.control || !bounds.contains(&ev.position) {
+                                        return;
+                                    }
+                                    // (Settings: Ctrl+wheel only scrolls, issue 2174)
+                                    if cx.global::<crate::settings::Settings>().ctrl_wheel_scrolls {
                                         return;
                                     }
                                     // (with Shift held the wheel arrives as a sideways scroll; a mouse's notch comes as the lines Windows
@@ -9942,8 +9962,10 @@ fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> impl I
         .when(!sub.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).child(sub)))
 }
 
-/// Inline rename: how far the edit box reaches left of the name (its border plus padding), so
-/// the text inside starts exactly where the name was drawn.
+/// Inline rename: how far the edit box reaches left and right of the name (its border plus
+/// padding), so the text inside starts exactly where the name was drawn and has the same width to
+/// be read in. The two pixels beyond it on the right are the caret's: a box exactly as wide as the
+/// name still scrolled it, to keep the caret in view (issue 1778).
 const RENAME_INSET: f32 = 5.;
 /// How far the rename field is lifted: the kit's text field draws its line 2 px lower than the row draws the same name, so the
 /// name jumped down when F2 opened the box (issue 1146). Measured in Details (rows of 22 to 52 px), List and Columns.
@@ -10211,6 +10233,11 @@ impl Render for FolderView {
                 }
             }))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                // an open convert ring takes Esc for itself: it goes away and the selection stays (it is what the ring was opened for)
+                if this.ring.escape() {
+                    cx.notify();
+                    return;
+                }
                 if QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
                     cx.emit(FolderEvent::QuickLook);
                     return;

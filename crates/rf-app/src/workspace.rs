@@ -226,6 +226,10 @@ pub struct Workspace {
     rail_peek_open: bool,
     rail_peek_closing: bool,
     rail_peek_serial: u64,
+    /// The pointer is on the rail, and where it has been resting: the full sidebar opens only once it rests there (the Dock's rule,
+    /// `rf_win::dock::thin::Intent`), not for a pointer passing over the rail on its way to the list.
+    rail_hovering: bool,
+    rail_intent: rf_win::dock::thin::Intent,
     preview_w: f32,
     /// The preview pane at the bottom: its height, the measured row and the debounced write (idle while the pane is at the right).
     preview_dock: preview_dock::Dock,
@@ -986,6 +990,10 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         None => (msg, false),
     };
     let (loc, select) = parse_launch(&msg);
+    // the folder is read while its window or tab is made: the view takes the reading over (launch_prefetch)
+    if let Location::Path(p) = &loc {
+        crate::launch_prefetch::start(p);
+    }
     // (with "open folders from other programs in a new window" on, no window takes it as a tab: issue 77)
     let list = if cx.global::<crate::settings::Settings>().launch_in_new_window && !ours {
         Vec::new()
@@ -1428,6 +1436,8 @@ impl Workspace {
             rail_peek_open: false,
             rail_peek_closing: false,
             rail_peek_serial: 0,
+            rail_hovering: false,
+            rail_intent: rf_win::dock::thin::Intent::default(),
             preview_w: prefs.preview_width.clamp(PREVIEW_MIN, PREVIEW_MAX),
             preview_dock: preview_dock::Dock::new(prefs.preview_height),
             _width_save: None,
@@ -1478,27 +1488,16 @@ impl Workspace {
             None if PENDING_NAMED.lock().unwrap().is_some() => {
                 let named = PENDING_NAMED.lock().unwrap().take().unwrap_or_default();
                 this.session_name = Some(named.name.clone());
-                for t in &named.tabs {
-                    this.open_tab(session_place(t), window, cx);
-                }
+                this.append_session_tabs(&named.tabs, &named.panes, window, cx);
                 if this.tabs.is_empty() {
                     this.open_tab(Location::Home, window, cx);
-                }
-                for (ix, loc, active) in panes_to_restore(&named.panes, this.tabs.len()) {
-                    this.open_second_pane(ix, loc, active, window, cx);
                 }
                 this.apply_marks(0, &named.marks);
                 let a = named.active.min(this.tabs.len() - 1);
                 this.activate(a, window, cx);
             }
             None if prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty() => {
-                for t in &prefs.session_tabs {
-                    this.open_tab(session_place(t), window, cx);
-                }
-                // the tabs that were split in two get their second pane back, at its own folder and with the focus where it was
-                for (ix, loc, active) in panes_to_restore(&prefs.session_panes, this.tabs.len()) {
-                    this.open_second_pane(ix, loc, active, window, cx);
-                }
+                this.append_session_tabs(&prefs.session_tabs, &prefs.session_panes, window, cx);
                 this.apply_marks(0, &prefs.session_tab_marks);
                 let a = prefs.session_active.min(this.tabs.len() - 1);
                 this.activate(a, window, cx);
@@ -1665,6 +1664,25 @@ impl Workspace {
             self.tabs.iter().map(|t| (t.left.read(cx).location().clone(), t.right.as_ref().map(|r| (r.read(cx).location().clone(), t.right_active)))).collect();
         let (left, panes) = session_record(&tabs);
         (left, panes, marks)
+    }
+
+    fn append_session_tabs(
+        &mut self,
+        tabs: &[String],
+        panes: &[crate::settings::SessionPane],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = self.tabs.len();
+        // The saved layout wins: a default split would already occupy the pane we need to restore.
+        let previous = std::mem::replace(&mut self.single_pane_once, true);
+        for tab in tabs {
+            self.open_tab(session_place(tab), window, cx);
+        }
+        self.single_pane_once = previous;
+        for (ix, loc, active) in panes_to_restore(panes, self.tabs.len() - start) {
+            self.open_second_pane(start + ix, loc, active, window, cx);
+        }
     }
 
     /// Pins and names the tabs `from..` as the session recorded (`marks`, indexed from `from`): see [`marks_to_restore`].
@@ -2166,15 +2184,10 @@ impl Workspace {
     fn take_named_session(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(named) = cx.global::<crate::settings::Settings>().saved_sessions.iter().find(|s| s.name == name).cloned() else { return };
         let old = self.tabs.len();
-        for t in &named.tabs {
-            self.open_tab(session_place(t), window, cx);
-        }
+        self.append_session_tabs(&named.tabs, &named.panes, window, cx);
         if self.tabs.len() == old {
             // (a session with no tab leaves the window as it is)
             return;
-        }
-        for (ix, loc, active) in panes_to_restore(&named.panes, self.tabs.len() - old) {
-            self.open_second_pane(old + ix, loc, active, window, cx);
         }
         for i in (0..old).rev() {
             let tab = self.tabs.remove(i);
@@ -4707,6 +4720,8 @@ impl Workspace {
             .border_1()
             .border_color(if focused { p.accent } else { p.border })
             .relative()
+            // the New Year's frost (seasonal.rs)
+            .when(crate::seasonal::on(cx), |d| d.child(crate::seasonal::frost(if explorer_look { f32::from(theme::RADIUS) } else { 18. }, p.dark)))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.search_mode && ev.keystroke.key == "escape" {
                     this.exit_search(window, cx);
@@ -6021,8 +6036,9 @@ impl Workspace {
         let position = cx.global::<crate::settings::Settings>().recycle_pin_position.unwrap_or(len).min(len);
         let active = self.active_tab().read(cx).location() == &Location::RecycleBin;
         let accent = p.accent;
+        // in the accent like the other pinned items, instead of the muted grey used beside Settings at the bottom
         let item = self.sidebar_item(
-            "sb-recycle".into(), L::Trash, p.text_secondary, t!("Geri Dönüşüm Kutusu").into(),
+            "sb-recycle".into(), L::Trash, p.accent, t!("Geri Dönüşüm Kutusu").into(),
             Location::RecycleBin, active, true, None, p, cx, &["user-trash"],
         );
         div().id("sb-recycle-pin-wrap").flex_shrink_0()
@@ -7261,6 +7277,38 @@ const RAIL_IN_MS: u64 = 130;
 
 /// The width of the sidebar that is coming out of the rail, for how far out it is (0: the rail's own width, 1: the full width;
 /// past 1 while the spring swings, by a few px). Never narrower than the rail.
+impl Workspace {
+    /// One look at the pointer on the rail (`pos`: window coordinates): the full sidebar opens once it has kept within
+    /// `INTENT_SLACK` units of one place for `INTENT_MS` (`rf_win::dock::thin::Intent`, the Dock's rule).
+    fn rail_intent_look(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let s = window.scale_factor();
+        let (x, y) = ((f32::from(pos.x) * s) as i32, (f32::from(pos.y) * s) as i32);
+        let slack = (rf_win::dock::thin::INTENT_SLACK * s).round() as i32;
+        if self.rail_intent.inside(rf_win::process_age_ms(), x, y, slack) {
+            self.open_rail_peek(window, cx);
+        }
+    }
+
+    /// The full sidebar comes out over the content.
+    fn open_rail_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.rail_peek[1] {
+            // before the sidebar covers it: a column near the rail's left edge, clear of the icons
+            let s = window.scale_factor();
+            let height = f32::from(window.viewport_size().height);
+            let at = |v: f32| (v * s) as i32;
+            let dark = Palette::for_window(window).dark;
+            // (over glass the screen shows the desktop behind the window, not the window's tint; before a new dialog finishes
+            // presenting, it can show the caller app behind it, issue 851)
+            self.rail_peek_bg = rf_win::window::screen_color(crate::look::window::hwnd_of(window), at(3.), at(110.), at(height - 60.))
+                .filter(|_| self.glass_hwnd == 0)
+                .map(|[r, g, b]| Hsla::from(gpui_kit::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b))))
+                .filter(|c| rail_peek_color_matches(*c, dark));
+        }
+        self.rail_peek[0] = true;
+        cx.notify();
+    }
+}
+
 fn rail_peek_width(full: f32, shown: f32) -> f32 {
     (RAIL_W + (full - RAIL_W) * shown).max(RAIL_W)
 }
@@ -7419,6 +7467,13 @@ pub fn edit_in_text_editor(paths: Vec<PathBuf>, editor: String) {
     });
 }
 
+/// VS Code's `code` launcher as the PATH has it (`code.cmd`, `code.exe`, `code.bat`, in that order within each folder): only the PATH's
+/// absolute folders, never the current folder.
+fn code_on_path() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).filter(|d| d.is_absolute()).find_map(|d| ["code.cmd", "code.exe", "code.bat"].iter().map(|n| d.join(n)).find(|p| p.is_file()))
+}
+
 /// Drop onto a sidebar entry / breadcrumb segment: Explorer rules (same volume = move).
 /// Opens `dir` in the user's editor (`ide` path, else VS Code's `code` launcher).
 pub fn open_in_ide(dir: PathBuf, ide: String) {
@@ -7429,8 +7484,14 @@ pub fn open_in_ide(dir: PathBuf, ide: String) {
             // "automatic": the first of the editors we know that is installed (`rf_win::editors`; looked for here, on this thread)
             match rf_win::editors::installed().first() {
                 Some(editor) => std::process::Command::new(&editor.exe).arg(&dir).spawn(),
-                // none of them: `code` on the PATH, as it always was (a .cmd launcher: through cmd, without a console window)
-                None => std::process::Command::new("cmd").args(["/c", "code", "."]).current_dir(&dir).creation_flags(CREATE_NO_WINDOW).spawn(),
+                // None of them: `code` on the PATH, as it always was. Looked for on the PATH only and started by its full path, with the
+                // folder as an argument: `cmd /c code .` run inside the folder found a `code.cmd` or `code.exe` IN that folder first (cmd
+                // searches the current folder before the PATH), so opening a downloaded folder could run a program it carried
+                // (reported privately).
+                None => match code_on_path() {
+                    Some(code) => std::process::Command::new(code).arg(&dir).creation_flags(CREATE_NO_WINDOW).spawn(),
+                    None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no editor found and no `code` on the PATH")),
+                },
             }
         } else {
             std::process::Command::new(&ide).arg(&dir).spawn()
@@ -8034,6 +8095,17 @@ impl Render for Workspace {
             static FIRST: std::sync::Once = std::sync::Once::new();
             FIRST.call_once(|| crate::start_mark("first render"));
         }
+        // each window's first render in the hand-over's time marks (a window now and then showed 115 ms later than the others
+        // in twenty handed-over opens, 2026-12-11: whether its render or its showing is late)
+        if rf_win::handover::tracing() {
+            static SEEN: std::sync::Mutex<Vec<gpui_kit::EntityId>> = std::sync::Mutex::new(Vec::new());
+            let id = cx.entity_id();
+            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            if !seen.contains(&id) {
+                seen.push(id);
+                rf_win::handover::trace("window: first render");
+            }
+        }
         crate::image_cache::set_ui_scale(window.scale_factor());
         // the text size (Settings > Appearance, issue 89): the window's base size, which the texts are given in
         let rem = crate::settings::rem_for(cx.global::<crate::settings::Settings>().text_percent);
@@ -8348,9 +8420,12 @@ impl Render for Workspace {
                 .child(action("star-no", t!("Bir daha gösterme"), false))
         });
         // one suggestion at a time, when something on screen showed it would help (suggest.rs); never while a copy runs
+        // (something rustyfiles turned on by itself is said first, once, in place of a tip: notices.rs)
         let tip_strip = if self.picker.is_none() {
-            let busy = self.ops.read(cx).running() > 0;
-            crate::suggest::strip(&p, busy, cx)
+            crate::notices::strip(&p, cx).or_else(|| {
+                let busy = self.ops.read(cx).running() > 0;
+                crate::suggest::strip(&p, busy, cx)
+            })
         } else {
             None
         };
@@ -8909,25 +8984,50 @@ impl Render for Workspace {
                             .when(windows_theme && !glass_peek, |d| d.border_r_1().border_color(p.divider))
                             .child(div().h_full().when(glass_peek, |d| d.opacity(0.)).child(s))
                             .child(resize_handle("sidebar-resize", ResizeSidebar, false))
-                            // on the rail, hovering opens the full sidebar over the content
+                            // on the rail, a pointer that RESTS opens the full sidebar over the content: a pointer only passing over
+                            // the rail (on its way from the window's edge to the list, in an Open/Save dialog that starts with the rail)
+                            // opened it and covered the files; the Dock had the same fault and the same cure (5 units, 50 ms)
                             .on_hover(cx.listener(|this, h: &bool, window, cx| {
-                                if this.sidebar_rail && this.rail_peek[0] != *h {
-                                    if *h && !this.rail_peek[1] {
-                                        // before the sidebar covers it: a column near the rail's
-                                        // left edge, clear of the icons
-                                        let s = window.scale_factor();
-                                        let height = f32::from(window.viewport_size().height);
-                                        let at = |v: f32| (v * s) as i32;
-                                        let dark = Palette::for_window(window).dark;
-                                        // (over glass the screen shows the desktop behind the window, not the window's tint;
-                                        // before a new dialog finishes presenting, it can show the caller app behind it, issue 851)
-                                        this.rail_peek_bg = rf_win::window::screen_color(crate::look::window::hwnd_of(window), at(3.), at(110.), at(height - 60.))
-                                            .filter(|_| this.glass_hwnd == 0)
-                                            .map(|[r, g, b]| Hsla::from(gpui_kit::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b))))
-                                            .filter(|c| rail_peek_color_matches(*c, dark));
+                                if !this.sidebar_rail {
+                                    return;
+                                }
+                                this.rail_hovering = *h;
+                                this.rail_intent.outside();
+                                if !*h {
+                                    if this.rail_peek[0] {
+                                        this.rail_peek[0] = false;
+                                        cx.notify();
                                     }
-                                    this.rail_peek[0] = *h;
-                                    cx.notify();
+                                    return;
+                                }
+                                if this.rail_peek[0] {
+                                    return;
+                                }
+                                this.rail_intent_look(window.mouse_position(), window, cx);
+                                // (a pointer that stops dead sends no more moves: it is looked at a few times a second while it is on the
+                                // rail and the sidebar is not out yet)
+                                cx.spawn_in(window, async move |this, cx| {
+                                    loop {
+                                        cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+                                        let go_on = this
+                                            .update_in(cx, |this, window, cx| {
+                                                if !this.sidebar_rail || !this.rail_hovering || this.rail_peek[0] {
+                                                    return false;
+                                                }
+                                                this.rail_intent_look(window.mouse_position(), window, cx);
+                                                !this.rail_peek[0]
+                                            })
+                                            .unwrap_or(false);
+                                        if !go_on {
+                                            break;
+                                        }
+                                    }
+                                })
+                                .detach();
+                            }))
+                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                                if this.sidebar_rail && this.rail_hovering && !this.rail_peek[0] {
+                                    this.rail_intent_look(ev.position, window, cx);
                                 }
                             }))
                             // drawn after the list and the preview, so it lies over them
