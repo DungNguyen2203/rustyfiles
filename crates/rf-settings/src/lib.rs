@@ -4462,7 +4462,15 @@ impl Settings {
     /// mistyped enum) falls back to its default instead of resetting every setting. Only a
     /// TOML syntax error fails.
     pub fn parse_lenient(text: &str) -> Result<Settings, toml::de::Error> {
-        let table: toml::Table = toml::from_str(text)?;
+        fn read_table(text: &str) -> Result<toml::Table, toml::de::Error> {
+            let mut table: toml::Table = toml::from_str(text)?;
+            // The defaults already supply beta_updates. Keeping both names makes Serde reject the channel (#8615).
+            if let Some(channel) = table.remove("update_channel") {
+                table.entry("beta_updates").or_insert(channel);
+            }
+            Ok(table)
+        }
+        let table = read_table(text)?;
         // (before the loop takes the table apart) a file from before the one switch that has the dock on: which parts does it not name?
         let unnamed: Vec<String> = if matches!(table.get("dock_enabled"), Some(toml::Value::Boolean(true))) && !table.contains_key("dock_one_switch") {
             crate::dock_parts::Part::ALL.iter().map(|p| p.field()).filter(|f| !table.contains_key(*f)).map(str::to_string).collect()
@@ -4476,7 +4484,7 @@ impl Settings {
             s.parts_unnamed_in_old_file = unnamed;
             return Ok(s);
         }
-        let table: toml::Table = toml::from_str(text)?;
+        let table = read_table(text)?;
         let mut base = toml::Table::try_from(Settings::default()).unwrap_or_default();
         // Only a value that already failed is taken apart: a table that cannot be read as a whole is tried field by field against
         // the defaults already in `base`, so one bad nested value does not take its valid neighbours down with it. Anything that
@@ -5006,6 +5014,18 @@ mod theme_empty_folder_icon_tests {
         let s = Settings { theme_empty_folder_icon: true, ..Default::default() };
         let saved = toml::to_string_pretty(&s).unwrap();
         assert!(Settings::parse_lenient(&saved).unwrap().theme_empty_folder_icon);
+    }
+}
+
+#[test]
+fn an_update_channel_saved_under_either_name_is_kept() {
+    for (text, expected) in [
+        ("update_channel = 'nightly'", UpdateChannel::Nightly),
+        ("update_channel = 'canary'\nsidebar_tree = 'bad'", UpdateChannel::Canary),
+        ("beta_updates = true\nupdate_channel = 'nightly'", UpdateChannel::Canary),
+        ("update_channel = 'unknown'", UpdateChannel::Stable),
+    ] {
+        assert_eq!(Settings::parse_lenient(text).unwrap().beta_updates, expected, "{text}");
     }
 }
 
